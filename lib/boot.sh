@@ -41,17 +41,18 @@ boot_audit_cpu() {
 # usage: boot_audit_disk -> / y /home (si es otro montaje) sobre dm-crypt. Que
 # haya otro volumen cifrado (swap, un USB) no protege los datos del equipo.
 boot_audit_disk() {
-  local mnt src root_src='' name
+  local want mnt src root_src='' name
   local -a safe=() plain=()
   has_runtime || return 0
-  for mnt in / /home; do
+  for want in / /home; do
+    mnt=$(boot_disk_path "$want")
     src=$(boot_mount_source "$mnt")
     if [[ -z "$src" ]]; then
       report_skip "no se sabe de que dispositivo se monta $mnt ($FEDSEC_PROC/mounts)"
       return 0
     fi
     # /home dentro de la raiz ya se juzga con ella
-    if [[ "$mnt" == / ]]; then
+    if [[ "$want" == / ]]; then
       root_src=$src
     elif [[ "$src" == "$root_src" ]]; then
       continue
@@ -68,6 +69,25 @@ boot_audit_disk() {
   else
     report_pass "cifrado de disco en uso (dm-crypt/LUKS) en: ${safe[*]}"
   fi
+}
+
+# usage: boot_disk_path RUTA -> donde estan de verdad los datos de RUTA. En las
+# variantes atomicas "/" es un composefs (overlay de solo lectura, sin
+# dispositivo): el disco es el de /sysroot. Y /home es un enlace a var/home,
+# que es su propio montaje.
+boot_disk_path() {
+  local path=$1 target
+  if [[ "$path" == / ]]; then
+    case "$(boot_mount_source /)" in
+      /dev/*) ;;
+      *) [[ "$(boot_mount_source /sysroot)" != /dev/* ]] || path=/sysroot ;;
+    esac
+  elif [[ -L "$(sysroot_path "$path")" ]]; then
+    target=$(readlink -- "$(sysroot_path "$path")")
+    [[ "$target" == /* ]] || target="$(dirname -- "$path")/$target"
+    path=${target//\/\//\/}
+  fi
+  printf '%s\n' "$path"
 }
 
 # usage: boot_block_name DISPOSITIVO -> su nombre en /sys/class/block

@@ -188,7 +188,9 @@ nm_audit_privacy() {
       report_warn "NetworkManager busca redes Wi-Fi con la MAC real (wifi.scan-rand-mac-address=$value): quitalo de su configuracion"
     fi
     value=$(nm_conf_get '^connection' wifi.cloned-mac-address)
-    if [[ "$value" == stable || "$value" == random ]]; then
+    # stable-ssid es lo que Fedora trae de serie (22-wifi-mac-addr.conf en
+    # /usr/lib/NetworkManager/conf.d): una MAC distinta por red, estable en cada una
+    if [[ "$value" == stable || "$value" == stable-ssid || "$value" == random ]]; then
       report_pass "Wi-Fi con una MAC distinta en cada red (wifi.cloned-mac-address=$value)"
     else
       report_warn "Wi-Fi con la MAC real del equipo en todas las redes: cualquiera sigue al portatil de red en red. fedsec install --apply networkmanager"

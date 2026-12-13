@@ -146,7 +146,7 @@ logging_audit_integrity() {
       report_warn "AIDE instalado pero sin base de datos: aide --init (y copia aide.db.new.gz sobre aide.db.gz)"
     fi
   elif platform_is_atomic; then
-    report_info "sin vigilancia de integridad: nada avisa si alguien cambia un binario del sistema (AIDE va en un contenedor de la atomica: toolbox run sudo dnf5 install aide, con la base limitada a /etc, /usr/local, /opt y /var/lib/fedsec)"
+    report_info "sin vigilancia de integridad: nada avisa si alguien cambia un binario del sistema (AIDE tiene que ir en el sistema, no en un toolbox: un contenedor no vigila al anfitrion. En la atomica: rpm-ostree install aide, reinicia y aide --init, con la base limitada a /etc, /var/usrlocal, /var/opt y /var/lib/fedsec)"
   else
     report_info "sin vigilancia de integridad: nada avisa si alguien cambia un binario del sistema (AIDE esta en los repos de Fedora: dnf5 install aide && aide --init)"
   fi

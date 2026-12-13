@@ -35,7 +35,7 @@ test_privesc_audit() {
   assert_contains "privesc: unidad con ExecStart escribible por todos => FAIL" "/opt/app/start.sh" "$out"
   assert_contains "privesc: sin pam_faillock => WARN" "[WARN] sin bloqueo tras intentos fallidos" "$out"
   assert_contains "privesc: Defaults de sudo incompletos => WARN" \
-    "a sudo le falta en Defaults: use_pty logfile=/var/log/sudo.log secure_path=..." "$out"
+    "a sudo le falta en Defaults: logfile=/var/log/sudo.log secure_path=..." "$out"
 
   printf 'Defaults !env_reset, timestamp_timeout=-1\n' >>"$root/etc/sudoers.d/wheel"
   out=$(FEDSEC_SYSROOT=$root FEDSEC_OWNER_UID=$me privesc_audit)
@@ -181,6 +181,11 @@ test_mounts_home_and_proc() {
   out=$(FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
   assert_contains "montajes: /home sin nodev,nosuid => WARN" "[WARN] /home sin nodev,nosuid" "$out"
   assert_contains "montajes: /proc sin hidepid => INFO" "[INFO] /proc sin hidepid" "$out"
+  assert_eq "montajes: hidepid no se recomienda en fstab (rompe polkit/logind)" 0 \
+    "$(grep -c 'hidepid=2,gid' <<<"$out" || true)"
+  assert_contains "montajes: /var/tmp sin montaje propio => INFO, no tmpfs" "[INFO] /var/tmp no es un montaje propio" "$out"
+  assert_eq "montajes: nunca se aconseja tmpfs para /var/tmp" 0 \
+    "$(grep -c '/var/tmp no es un montaje propio (usa tmpfs' <<<"$out" || true)"
   printf '%s\n' 'proc /proc proc rw,hidepid=2,gid=10 0 0' '/dev/sda3 /home ext4 rw,nosuid,nodev 0 0' >"$root/mounts"
   out=$(FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
   assert_contains "montajes: /home correcto => PASS" "[PASS] /home montado con nodev,nosuid" "$out"

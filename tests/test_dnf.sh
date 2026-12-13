@@ -124,16 +124,22 @@ test_dnf_atomico_sin_herramientas() {
     "$(grep -c 'repos activos' <<<"$out" || true)"
 }
 
-# usage: fake_atomic_tools DIR -> rpm-ostree y bootc falsos con un despliegue
-# descargado pendiente de reinicio y otro anterior al que volver
+# usage: fake_atomic_tools DIR [REFERENCIA] -> rpm-ostree falso con el formato
+# real de Fedora 45: un despliegue preparado pendiente de reinicio, el que esta
+# en marcha (Commit:) y uno anterior con paquetes locales (BaseCommit:).
+# REFERENCIA: imagen de contenedor del despliegue (bootc/OCI); sin ella, remoto
+# ostree. bootc no responde sin root, como en el sistema real.
 fake_atomic_tools() {
-  local dir=$1
+  local dir=$1 ref=${2:-}
   mkdir -p "$dir"
-  cat >"$dir/rpm-ostree" <<'R'
-#!/bin/bash
+  {
+    printf '#!/bin/bash\nREF=%q\n' "$ref"
+    cat <<'R'
 case "$*" in
   *--json*)
-    printf '{\n  "deployments" : [\n    {\n      "booted" : true,\n      "staged" : true\n    },\n    {\n      "booted" : false,\n      "staged" : false\n    }\n  ]\n}\n'
+    printf '{\n  "deployments" : [\n    {\n'
+    [[ -n "$REF" ]] && printf '      "container-image-reference" : "%s",\n' "$REF"
+    printf '      "booted" : false,\n      "staged" : true\n    },\n    {\n      "booted" : true,\n      "staged" : false\n    }\n  ]\n}\n'
     ;;
   *--check*)
     printf 'No upgrade available.\n'
@@ -142,22 +148,29 @@ case "$*" in
     cat <<'S'
 State: idle
 Deployments:
-  fedora:fedora/45/x86_64/silverblue
-           Version: 45.20251212.0 (2025-12-12T00:00:00Z)
-        BaseCommit: 1111111111111111111111111111111111111111111111111111111111111111
-   LayeredPackages: audit aide
-  fedora:fedora/45/x86_64/silverblue
-           Version: 45.20251128.0 (2025-11-28T00:00:00Z)
-        BaseCommit: 2222222222222222222222222222222222222222222222222222222222222222
+  fedora:fedora/45/x86_64/kinoite
+                  Version: 45.20261212.0 (2026-12-12T00:54:10Z)
+                   Commit: 134f260f6dc3baaec9052bfa2f06234f976dd408236de41f8fe29ff7ff213bcd
+             GPGSignature: Valid signature by 4F50A6114CD5C6976A7F1179655A4B02F577861E
+                     Diff: 238 upgraded, 1 removed, 1 added
+
+● fedora:fedora/45/x86_64/kinoite
+                  Version: 45.20261211.0 (2026-12-11T00:59:52Z)
+                   Commit: 2e24cf8c4492ab7dbb1654be10d082acb21e2622557d2e06d464cf7506a860f3
+             GPGSignature: Valid signature by 4F50A6114CD5C6976A7F1179655A4B02F577861E
+
+  fedora:fedora/45/x86_64/kinoite
+                  Version: 45.20261211.0 (2026-12-11T00:59:52Z)
+               BaseCommit: 2e24cf8c4492ab7dbb1654be10d082acb21e2622557d2e06d464cf7506a860f3
+             GPGSignature: Valid signature by 4F50A6114CD5C6976A7F1179655A4B02F577861E
+            LocalPackages: rpmfusion-free-release-45-2.noarch
 S
     ;;
   *) exit 1 ;;
 esac
 R
-  cat >"$dir/bootc" <<'R'
-#!/bin/bash
-printf 'Booted image: quay.io/fedora/fedora-silverblue:45\n  Version: 45.20251212.0\n'
-R
+  } >"$dir/rpm-ostree"
+  printf '#!/bin/bash\necho "error: This command must be executed as the root user" >&2\nexit 1\n' >"$dir/bootc"
   chmod +x "$dir/rpm-ostree" "$dir/bootc"
 }
 
@@ -168,17 +181,26 @@ test_dnf_atomico_con_rpm_ostree() {
   : >"$root/run/ostree-booted"
   fake_atomic_tools "$WORK/stubs"
 
+  # bootc instalado pero sin root (o sin imagen OCI) no debe romper la auditoria
   out=$(PATH="$WORK/stubs:$PATH" FEDSEC_SYSROOT=$root packages_audit)
-  assert_contains "dnf: con bootc instalado, manda bootc" "manda bootc" "$out"
-  assert_contains "dnf: capa de paquetes del despliegue" "LayeredPackages: audit aide" "$out"
+  assert_contains "dnf: remoto ostree, con su origen" \
+    "despliegues de un remoto ostree firmado con GPG (rpm-ostree): fedora:fedora/45/x86_64/kinoite" "$out"
+  assert_contains "dnf: paquetes locales del despliegue" "LocalPackages: rpmfusion-free-release-45-2.noarch" "$out"
   assert_contains "dnf: despliegue descargado => WARN" \
     "[WARN] hay un despliegue descargado pendiente de reinicio" "$out"
-  assert_contains "dnf: dos commits distintos => se puede volver" \
-    "[PASS] despliegues: 2; hay uno anterior al que volver con rpm-ostree rollback" "$out"
-  assert_contains "dnf: avisa de que rpm-ostree install no es gratis" \
-    "rpm-ostree install abre un despliegue nuevo" "$out"
-  assert_contains "dnf: recomienda toolbox para auditd/aide" "usa toolbox o un contenedor" "$out"
+  assert_contains "dnf: Commit y BaseCommit cuentan como commits" \
+    "[PASS] despliegues: 3; hay uno anterior al que volver con rpm-ostree rollback" "$out"
+  assert_contains "dnf: firmas GPG validas" "[PASS] todos los despliegues con firma GPG valida" "$out"
+  assert_contains "dnf: auditd/aide van en el sistema, no en un toolbox" "no en un toolbox" "$out"
   assert_eq "dnf: imagen sin problemas no da FAIL" 0 "$(grep -c 'FAIL' <<<"$out" || true)"
+
+  fake_atomic_tools "$WORK/stubs-oci" "ostree-unverified-registry:quay.io/fedora/fedora-kinoite:45"
+  out=$(PATH="$WORK/stubs-oci:$PATH" FEDSEC_SYSROOT=$root packages_audit)
+  assert_contains "dnf: imagen OCI sin verificar la firma => WARN" \
+    "[WARN] la imagen se descarga sin verificar su firma (ostree-unverified-registry:" "$out"
+  fake_atomic_tools "$WORK/stubs-sig" "ostree-image-signed:docker://quay.io/fedora/fedora-kinoite:45"
+  out=$(PATH="$WORK/stubs-sig:$PATH" FEDSEC_SYSROOT=$root packages_audit)
+  assert_contains "dnf: imagen OCI firmada => PASS" "[PASS] imagen de contenedor con firma verificada" "$out"
 }
 
 test_dnf_raiz_vacia_no_revienta() {

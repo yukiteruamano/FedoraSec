@@ -138,7 +138,8 @@ test_logging_aide_recommends_fedora_package() {
   assert_contains "AIDE: ausente => INFO con el paquete de Fedora" "dnf5 install aide" "$out"
   assert_eq "AIDE: ya no se habla de SlackBuilds" 0 "$(grep -c 'SlackBuilds' <<<"$out" || true)"
   out=$(FEDSEC_SYSROOT="$root" FEDSEC_VARIANT=fedora-atomic logging_audit_integrity)
-  assert_contains "AIDE: en la atomica se instala en un contenedor" "toolbox run sudo dnf5 install aide" "$out"
+  assert_contains "AIDE: en la atomica va en el sistema, no en un toolbox" "rpm-ostree install aide" "$out"
+  assert_eq "AIDE: no se recomienda un toolbox" 0 "$(grep -c 'toolbox run' <<<"$out" || true)"
   install -m 0755 /dev/null "$root/usr/bin/aide"
   out=$(FEDSEC_SYSROOT="$root" logging_audit_integrity)
   assert_contains "AIDE: instalado sin base => WARN" "[WARN] AIDE instalado pero sin base de datos" "$out"

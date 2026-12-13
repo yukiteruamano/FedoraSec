@@ -152,12 +152,14 @@ resolved_audit_settings() {
       report_warn "DNSSEC=allow-downgrade: valida si el DNS firma, pero acepta sin validar lo que venga de un DNS que no firma. DNSSEC=yes si tu DNS valida (Cloudflare, Quad9); con el del router, allow-downgrade"
       ;;
     *)
-      report_fail "DNSSEC=$dnssec: no se valida ninguna respuesta, y un DNS del router o de tu LAN puede devolver cualquier nombre. DNSSEC=yes en $RESOLVED_DROPIN (fedsec install --apply dns); si tu DNS no firma, DNSSEC=allow-downgrade"
+      # WARN y no FAIL: es el valor de serie de Fedora, y DNSSEC=yes en
+      # systemd-resolved falla con muchos DNS de router y portales cautivos
+      report_warn "DNSSEC=$dnssec: no se valida ninguna respuesta, y un DNS del router o de tu LAN puede devolver cualquier nombre. DNSSEC=yes en $RESOLVED_DROPIN (fedsec install --apply dns) si tu DNS valida (Quad9, Cloudflare); con el del router, DNSSEC=allow-downgrade"
       ;;
   esac
-  if [[ "$dnssec" != yes ]]; then
-    report_info "dnsmasq tenia stop-dns-rebind y systemd-resolved no tiene equivalente: nada descarta las respuestas de Internet que apuntan a 127.0.0.1 o a tu LAN, que es por donde una web habla con tus servicios locales. La proteccion real es DNSSEC=yes y no usar como DNS ni el router ni uno de tu LAN"
-  fi
+  # DNSSEC no protege del DNS rebinding: el dominio del atacante puede estar
+  # bien firmado y apuntar a 192.168.x.x. Se dice siempre, con o sin DNSSEC.
+  report_info "systemd-resolved no tiene el stop-dns-rebind de dnsmasq: nada descarta las respuestas de Internet que apuntan a 127.0.0.1 o a tu LAN, que es por donde una web habla con tus servicios locales. DNSSEC no lo evita (el dominio del atacante puede estar firmado); lo que protege es que esos servicios pidan autenticacion y que el navegador bloquee el acceso a la red privada"
 
   case "$tls" in
     yes) report_pass "DNSOverTLS=yes: exige DNS-over-TLS con certificado valido a todos los servidores" ;;

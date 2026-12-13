@@ -276,41 +276,50 @@ packages_audit_drift() {
   report_detail 'las configs de /etc que cambia fedsec no se cuentan; las editadas a mano, si'
 }
 
-# usage: packages_audit_atomic -> despliegues de una imagen (Silverblue, bootc)
+# usage: ostree_container_ref < salida de "rpm-ostree status --json" -> la
+# imagen del primer despliegue (el preparado, si hay uno) cuando viene de un
+# registro de contenedores (bootc/OCI); vacio si viene de un remoto ostree
+# (Silverblue/Kinoite clasicos)
+ostree_container_ref() {
+  sed -nE 's/^[[:space:]]*"container-image-reference"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' | head -n1
+}
+
+# usage: packages_audit_atomic -> despliegues de una imagen (Silverblue, bootc).
+# rpm-ostree status vale para los dos origenes (remoto ostree o imagen OCI) y
+# se lee sin root; "bootc status" exige root y solo habla de imagenes OCI.
 packages_audit_atomic() {
-  local out n staged commits lay
-  if command -v bootc >/dev/null 2>&1; then
-    report_info "manda bootc (imagenes nuevas de Fedora 44/45); rpm-ostree se consulta solo como referencia"
-  elif command -v rpm-ostree >/dev/null 2>&1; then
-    report_info "manda rpm-ostree (no hay bootc instalado)"
-  else
-    report_skip "sin rpm-ostree ni bootc instalados: no se puede auditar el despliegue de la imagen"
+  local out json ref origin n staged commits lay unsigned
+  if ! command -v rpm-ostree >/dev/null 2>&1; then
+    report_skip "sin rpm-ostree: no se puede auditar el despliegue de la imagen"
     return 0
   fi
-
-  if command -v bootc >/dev/null 2>&1; then
-    # shortcut: bootc no estaba en el contenedor de desarrollo, asi que su
-    # formato no se ha podido verificar; se leen las etiquetas de bootc status
-    if out=$(bootc status 2>/dev/null); then
-      grep -E '^[[:space:]]*(Booted|Staged|Image|Version):' <<<"$out" | head -n 6 | indent_lines
-      if [[ "$out" == *Staged:* ]]; then
-        report_warn "hay un despliegue de imagen preparado pendiente de reinicio: reinicia para aplicarlo"
-      else
-        report_pass "sin despliegue pendiente (bootc)"
-      fi
-    else
-      report_skip "bootc status fallo: no se puede leer el estado de la imagen"
-    fi
-  fi
-
-  command -v rpm-ostree >/dev/null 2>&1 || return 0
   if ! out=$(rpm-ostree status 2>/dev/null) || [[ -z "$out" ]]; then
     report_skip "rpm-ostree status no devuelve nada: no se puede leer el estado de la imagen"
     return 0
   fi
-  # un bloque por despliegue, cada uno con su Version y su BaseCommit
+  json=$(rpm-ostree status --json 2>/dev/null) || json=''
+  ref=$(ostree_container_ref <<<"$json")
+  case "$ref" in
+    '')
+      origin=$(awk '/^Deployments:/ { getline; sub(/^[[:space:]]*(●|\*)?[[:space:]]*/, ""); print; exit }' <<<"$out")
+      report_info "despliegues de un remoto ostree firmado con GPG (rpm-ostree)${origin:+: $origin}"
+      ;;
+    ostree-unverified-*)
+      report_warn "la imagen se descarga sin verificar su firma ($ref): quien controle el registro o la red puede cambiarte el sistema. Cambia a una referencia firmada: bootc switch --enforce-container-sigpolicy (o rpm-ostree rebase ostree-image-signed:...)"
+      ;;
+    *) report_pass "imagen de contenedor con firma verificada: $ref" ;;
+  esac
+
+  # un bloque por despliegue, cada uno con su Version y su Commit (BaseCommit
+  # si lleva paquetes en capa)
   n=$(grep -c '^ *Version:' <<<"$out") || n=0
-  commits=$(grep -o 'BaseCommit: [0-9a-f]\{6,\}' <<<"$out" | sort -u | grep -c .) || commits=0
+  commits=$(grep -oE '(Base)?Commit: [0-9a-f]{6,}' <<<"$out" | awk '{ print $2 }' | sort -u | grep -c .) || commits=0
+  unsigned=$(grep -cE '^ *GPGSignature:' <<<"$out") || unsigned=0
+  if ((unsigned)) && grep -E '^ *GPGSignature:' <<<"$out" | grep -qv 'Valid signature'; then
+    report_warn "hay despliegues sin firma valida (GPGSignature): $(grep -E '^ *GPGSignature:' <<<"$out" | grep -v 'Valid signature' | head -n1 | sed 's/^ *//')"
+  elif ((unsigned)); then
+    report_pass "todos los despliegues con firma GPG valida"
+  fi
   staged=0
   # el mismo criterio que platform_pending_update (lib/platform.sh)
   ostree_has_staged && staged=1
@@ -329,8 +338,8 @@ packages_audit_atomic() {
   elif ((n == 1)); then
     report_warn "un solo despliegue: sin rpm-ostree rollback hasta que haya otro (rpm-ostree cleanup los borra)"
   fi
-  lay=$(grep -o 'LayeredPackages: .*' <<<"$out" | head -n 1)
-  [[ -n "$lay" ]] && report_info "$lay"
+  lay=$(grep -oE '(Layered|Local)Packages: .*' <<<"$out" | head -n 2 | paste -sd';' -) || lay=''
+  [[ -z "$lay" ]] || report_info "paquetes en capa: $lay"
 
   if ! is_live_system; then
     report_skip "actualizaciones de imagen: solo se consultan en el sistema en marcha"
@@ -343,7 +352,7 @@ packages_audit_atomic() {
     report_skip "rpm-ostree upgrade --check fallo (sin red?): no se sabe si hay actualizacion de imagen"
   fi
 
-  report_info "auditd, AIDE o USBGuard en una imagen: usa toolbox o un contenedor; rpm-ostree install abre un despliegue nuevo y no siempre es lo que quieres (fedsec no lo ejecuta)"
+  report_info "auditd, AIDE o USBGuard en una imagen van en el sistema, no en un toolbox (un contenedor no protege al anfitrion): rpm-ostree install PAQUETE abre un despliegue nuevo, o una imagen propia con bootc. fedsec no lo ejecuta"
 }
 
 packages_audit() {

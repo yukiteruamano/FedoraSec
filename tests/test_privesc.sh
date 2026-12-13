@@ -103,7 +103,9 @@ test_privesc_sudoers_sin_use_pty() {
   chmod 440 "$root/etc/sudoers"
 
   out=$(FEDSEC_SYSROOT="$root" FEDSEC_OWNER_UID="$(id -u)" privesc_audit_sudo)
-  assert_contains "privesc: sudoers sin use_pty => WARN" "a sudo le falta en Defaults: use_pty" "$out"
+  # use_pty viene de serie desde sudo 1.9.14: su ausencia no es un aviso
+  assert_eq "privesc: sudoers sin use_pty no lo pide (de serie en sudo >= 1.9.14)" 0 \
+    "$(grep -c 'falta en Defaults: use_pty' <<<"$out" || true)"
   assert_contains "privesc: sin NOPASSWD => PASS" "[PASS] sudo siempre pide contrasena" "$out"
 
   chmod 640 "$root/etc/sudoers"
@@ -133,4 +135,20 @@ test_privesc_sin_restos_de_slackware() {
   bad=$(grep -nE '/etc/rc\.d|rc\.local|rc\.local_shutdown|SU_WHEEL_ONLY|system_login_defs_get|users de Slackware' \
     "$PROJECT/lib/privesc.sh" || true)
   assert_eq "privesc: sin rc.d, rc.local, SU_WHEEL_ONLY ni login.defs" "" "$bad"
+}
+
+# Fedora: system-auth y password-auth son enlaces ABSOLUTOS a /etc/authselect
+test_privesc_pam_authselect_symlinks() {
+  local root="$WORK/tp-pam" out
+  mkdir -p "$root/etc/pam.d" "$root/etc/authselect"
+  printf 'auth required pam_faillock.so preauth\npassword requisite pam_pwquality.so local_users_only\n' \
+    >"$root/etc/authselect/system-auth"
+  ln -s /etc/authselect/system-auth "$root/etc/pam.d/system-auth"
+  out=$(FEDSEC_SYSROOT="$root" privesc_audit_login)
+  assert_contains "privesc: faillock via enlace de authselect => PASS" "[PASS] bloqueo tras intentos fallidos" "$out"
+  assert_contains "privesc: pwquality via enlace de authselect => PASS" "[PASS] se exige calidad" "$out"
+
+  : >"$root/etc/authselect/system-auth"
+  out=$(FEDSEC_SYSROOT="$root" privesc_audit_login)
+  assert_contains "privesc: sin faillock, el consejo es authselect" "authselect enable-feature with-faillock" "$out"
 }

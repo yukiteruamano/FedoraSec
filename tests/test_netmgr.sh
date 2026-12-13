@@ -80,3 +80,18 @@ test_nm_dns_mode() {
   assert_eq "nm: dns=systemd-resolved => sin ese WARN" 0 \
     "$(grep -c 'plugin ya no esta en Fedora' <<<"$out" || true)"
 }
+
+# Fedora trae wifi.cloned-mac-address=stable-ssid en /usr/lib (seccion con nombre)
+test_nm_privacy_fedora_default_stable_ssid() {
+  local root="$WORK/nm-ssid" out
+  fake_nm "$root"
+  mkdir -p "$root/usr/lib/NetworkManager/conf.d"
+  printf '%s\n' '[connection.22-wifi-mac-addr]' 'match-device=type:wifi' 'wifi.cloned-mac-address=stable-ssid' \
+    >"$root/usr/lib/NetworkManager/conf.d/22-wifi-mac-addr.conf"
+  out=$(FEDSEC_SYSROOT=$root FEDSEC_OWNER_UID="$(id -u)" nm_audit)
+  if grep -q 'Wi-Fi' <<<"$out"; then
+    assert_contains "nm: stable-ssid de serie en Fedora => PASS" \
+      "[PASS] Wi-Fi con una MAC distinta en cada red (wifi.cloned-mac-address=stable-ssid)" "$out"
+  fi
+  assert_eq "nm: stable-ssid no es la MAC real" 0 "$(grep -c 'MAC real del equipo' <<<"$out" || true)"
+}

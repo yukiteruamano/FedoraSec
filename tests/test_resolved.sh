@@ -65,8 +65,9 @@ test_resolved_settings() {
 
   # sin configurar: los valores de systemd (DNSSEC=no, LLMNR=resolve)
   out=$(FEDSEC_SYSROOT=$root resolved_audit_settings)
-  assert_contains "resolved: DNSSEC=no por defecto => FAIL" "[FAIL] DNSSEC=no" "$out"
-  assert_contains "resolved: aviso honesto de DNS rebinding" "dnsmasq tenia stop-dns-rebind y systemd-resolved no tiene equivalente" "$out"
+  assert_contains "resolved: DNSSEC=no por defecto (el de Fedora) => WARN" "[WARN] DNSSEC=no" "$out"
+  assert_contains "resolved: aviso honesto de DNS rebinding" "systemd-resolved no tiene el stop-dns-rebind de dnsmasq" "$out"
+  assert_contains "resolved: DNSSEC no protege del rebinding" "DNSSEC no lo evita" "$out"
   assert_contains "resolved: LLMNR=resolve por defecto => WARN" "[WARN] LLMNR=resolve" "$out"
   assert_contains "resolved: DNSOverTLS=no por defecto => WARN" "[WARN] DNSOverTLS=no" "$out"
   assert_contains "resolved: cache activa por defecto => PASS" "[PASS] Cache=yes" "$out"
@@ -77,7 +78,7 @@ test_resolved_settings() {
   assert_contains "resolved: 90-fedsec.conf, DNSSEC => PASS" "[PASS] DNSSEC=yes" "$out"
   assert_contains "resolved: 90-fedsec.conf, DNSOverTLS" "[PASS] DNSOverTLS=opportunistic" "$out"
   assert_contains "resolved: 90-fedsec.conf, LLMNR y mDNS => PASS" "[PASS] LLMNR=no y MulticastDNS=no" "$out"
-  assert_eq "resolved: con DNSSEC=yes no sale el aviso de rebinding" 0 "$(grep -c stop-dns-rebind <<<"$out" || true)"
+  assert_eq "resolved: con DNSSEC=yes sigue el aviso de rebinding (DNSSEC no lo evita)" 1 "$(grep -c stop-dns-rebind <<<"$out" || true)"
 
   # allow-downgrade y multidifusion encendida
   printf '[Resolve]\nDNSSEC=allow-downgrade\nLLMNR=yes\n' >"$dropin/90-fedsec.conf"
@@ -172,7 +173,7 @@ test_resolved_audit_full_with_dropin() {
   out=$(FEDSEC_SYSROOT=$root resolved_audit)
   assert_contains "resolved: sin habilitar => FAIL en el informe" "[FAIL] systemd-resolved no arranca con el sistema" "$out"
   assert_contains "resolved: daemon.json con el stub => FAIL en el informe" "[FAIL] /etc/docker/daemon.json fija como DNS" "$out"
-  assert_contains "resolved: sin DNSSEC => FAIL en el informe" "[FAIL] DNSSEC=no" "$out"
+  assert_contains "resolved: sin DNSSEC => WARN en el informe" "[WARN] DNSSEC=no" "$out"
 }
 
 test_resolved_dropin_is_well_formed() {

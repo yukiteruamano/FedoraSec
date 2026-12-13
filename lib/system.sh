@@ -130,7 +130,14 @@ system_audit_mounts() {
     read -r -a wanted_list <<<"$wanted"
     opts=$(system_mount_opts "$mnt")
     if [[ -z "$opts" ]]; then
-      report_warn "$mnt no es un montaje propio (usa tmpfs con ${wanted// /,})"
+      if [[ "$mnt" == /var/tmp ]]; then
+        # /var/tmp debe sobrevivir al reinicio y podman/buildah dejan ahi capas
+        # de varios GB: en tmpfs agotaria la RAM. Solo un montaje propio
+        # (subvolumen o particion) con nodev,nosuid.
+        report_info "/var/tmp no es un montaje propio: hereda las opciones de /var. No lo pases a tmpfs (debe sobrevivir al reinicio y podman deja ahi capas grandes); si quieres ${wanted// /,}, dale un subvolumen o particion propia"
+      else
+        report_warn "$mnt no es un montaje propio (usa tmpfs con ${wanted// /,})"
+      fi
       continue
     fi
     missing=()
@@ -197,7 +204,7 @@ system_audit_mounts_extra() {
   if [[ ",$opts," == *,hidepid=2,* || ",$opts," == *,hidepid=invisible,* ]]; then
     report_pass "/proc con hidepid: cada usuario ve solo sus procesos"
   else
-    report_info "/proc sin hidepid: cualquier usuario ve los procesos y argumentos de los demas. En fstab: 'proc /proc proc defaults,hidepid=2,gid=<grupo-de-polkit> 0 0' (pruebalo: elogind y polkit necesitan el gid)"
+    report_info "/proc sin hidepid: cualquier usuario ve los procesos y argumentos de los demas. Con systemd no se pone en fstab (rompe polkit, logind y el escritorio): se aisla por servicio con ProtectProc=invisible en sus unidades"
   fi
 }
 

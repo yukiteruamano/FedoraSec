@@ -12,7 +12,7 @@ fx_host_disk() {
 
 # usage: fx_host_boot_disk ROOT -> salida de boot_audit_disk en ROOT
 fx_host_boot_disk() {
-  FEDSEC_SYS="$1/sys" FEDSEC_PROC="$1/proc" FEDSEC_RUNTIME_GIVEN=1 boot_audit_disk
+  FEDSEC_SYSROOT="$1" FEDSEC_SYS="$1/sys" FEDSEC_PROC="$1/proc" FEDSEC_RUNTIME_GIVEN=1 boot_audit_disk
 }
 
 test_fx_host_boot_disk_checks_root_and_home() {
@@ -38,6 +38,31 @@ test_fx_host_boot_disk_checks_root_and_home() {
   printf '/dev/mapper/cryptroot / ext4 rw 0 0\n' >"$root/proc/mounts"
   out=$(fx_host_boot_disk "$root")
   assert_contains "disco: /home dentro de la raiz cifrada => PASS" "[PASS] cifrado de disco en uso (dm-crypt/LUKS) en: /" "$out"
+}
+
+# Atomica (Kinoite 45 real): "/" es un composefs sin dispositivo, el disco
+# esta en /sysroot y /home es un enlace a var/home, montaje propio
+test_fx_host_boot_disk_atomic_composefs() {
+  local root="$WORK/fxh-atomic" out
+  mkdir -p "$root/proc" "$root/var/home"
+  ln -sfn var/home "$root/home"
+  fx_host_disk "$root" dm-0 CRYPT-LUKS2-5355-cryptroot
+  printf '%s\n' \
+    'composefs / overlay ro,seclabel,relatime 0 0' \
+    '/dev/mapper/cryptroot /etc btrfs rw 0 0' \
+    '/dev/mapper/cryptroot /sysroot btrfs ro 0 0' \
+    '/dev/mapper/cryptroot /var btrfs rw 0 0' \
+    '/dev/mapper/cryptroot /var/home btrfs rw 0 0' >"$root/proc/mounts"
+  out=$(fx_host_boot_disk "$root")
+  assert_contains "disco: atomica con LUKS bajo composefs => PASS" \
+    "[PASS] cifrado de disco en uso (dm-crypt/LUKS) en: /sysroot"$'\n' "$out"$'\n'
+  assert_eq "disco: composefs no es un disco en claro" 0 "$(grep -c 'composefs' <<<"$out" || true)"
+
+  # /var/home en otro disco sin cifrar: se ve aunque /home sea un enlace
+  sed -i 's|^/dev/mapper/cryptroot /var/home |/dev/sdb1 /var/home |' "$root/proc/mounts"
+  out=$(fx_host_boot_disk "$root")
+  assert_contains "disco: atomica con /var/home en claro => WARN" \
+    "no se detecta cifrado de disco (LUKS) en: /var/home (/dev/sdb1)" "$out"
 }
 
 # usage: fx_host_sshd_root ROOT -> sshd_config con el Include al principio

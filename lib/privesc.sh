@@ -186,7 +186,9 @@ privesc_timeout_long() {
 privesc_audit_sudo_defaults() {
   local settings missing='' timeout
   settings=$(privesc_sudo_defaults <<<"$1" | privesc_sudo_settings)
-  [[ "$(privesc_sudo_setting "$settings" use_pty)" == on ]] || missing+=' use_pty'
+  # use_pty viene activado de serie desde sudo 1.9.14 (Fedora 44/45 trae 1.9.17):
+  # solo falta si alguien lo desactiva con !use_pty
+  [[ "$(privesc_sudo_setting "$settings" use_pty)" != '!' ]] || missing+=' use_pty'
   privesc_sudo_set "$settings" logfile || privesc_sudo_set "$settings" log_output ||
     privesc_sudo_set "$settings" log_input || missing+=' logfile=/var/log/sudo.log'
   privesc_sudo_set "$settings" secure_path || missing+=' secure_path=...'
@@ -527,20 +529,39 @@ privesc_audit_root_runs() {
   fi
 }
 
-# usage: privesc_audit_login -> defensas de PAM contra adivinar contrasenas
+# usage: privesc_pam_files -> los ficheros de /etc/pam.d, con los enlaces
+# resueltos DENTRO de la raiz auditada. En Fedora system-auth y password-auth
+# son enlaces absolutos a /etc/authselect/: "grep -r" no los sigue, y con
+# --root el enlace llevaria al anfitrion.
+privesc_pam_files() {
+  local file target
+  for file in "$(sysroot_path /etc/pam.d)"/*; do
+    if [[ -L "$file" ]]; then
+      target=$(readlink -- "$file")
+      [[ "$target" == /* ]] && file=$(sysroot_path "$target") || file="$(dirname -- "$file")/$target"
+    fi
+    [[ -f "$file" && -r "$file" ]] && printf '%s\n' "$file"
+  done
+  return 0
+}
+
+# usage: privesc_audit_login -> defensas de PAM contra adivinar contrasenas.
+# En Fedora PAM lo genera authselect: los consejos van por ahi (editar
+# system-auth a mano se pierde en el siguiente "authselect apply-changes").
 privesc_audit_login() {
-  local dir
-  dir=$(sysroot_path /etc/pam.d)
-  [[ -d "$dir" ]] || return 0
-  if grep -rqsE '^[[:space:]]*auth[[:space:]].*pam_faillock\.so' "$dir"; then
+  local -a files=()
+  [[ -d "$(sysroot_path /etc/pam.d)" ]] || return 0
+  mapfile -t files < <(privesc_pam_files)
+  ((${#files[@]})) || return 0
+  if grep -qsE '^[[:space:]]*auth[[:space:]].*pam_faillock\.so' "${files[@]}"; then
     report_pass "bloqueo tras intentos fallidos (pam_faillock)"
   else
-    report_warn "sin bloqueo tras intentos fallidos: la contrasena local admite fuerza bruta (pam_faillock en /etc/pam.d/system-auth)"
+    report_warn "sin bloqueo tras intentos fallidos: la contrasena local admite fuerza bruta. Activalo con authselect: authselect enable-feature with-faillock (ajusta deny/unlock_time en /etc/security/faillock.conf)"
   fi
-  if grep -rqsE '^[[:space:]]*password[[:space:]].*pam_(pwquality|cracklib|passwdqc)\.so' "$dir"; then
+  if grep -qsE '^[[:space:]]*password[[:space:]].*pam_(pwquality|cracklib|passwdqc)\.so' "${files[@]}"; then
     report_pass "se exige calidad a las contrasenas nuevas (PAM)"
   else
-    report_info "no se exige calidad a las contrasenas nuevas (pam_pwquality en /etc/pam.d/system-auth)"
+    report_info "no se exige calidad a las contrasenas nuevas: el perfil de authselect no carga pam_pwquality (authselect current; minlen en /etc/security/pwquality.conf)"
   fi
 }
 

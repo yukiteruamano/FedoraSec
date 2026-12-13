@@ -113,7 +113,7 @@ test_fx_desktop_sudoers_includes() {
   printf 'root ALL=(ALL) ALL\n' >"$root/etc/sudoers"
   cp "$PROJECT/configs/sudoers-hardening" "$root/etc/sudoers.d/50-fedsec"
   out=$(fx_desktop_sudo "$root")
-  assert_contains "sudoers: sin includedir el drop-in no cuenta" "a sudo le falta en Defaults: use_pty" "$out"
+  assert_contains "sudoers: sin includedir el drop-in no cuenta" "a sudo le falta en Defaults: logfile=/var/log/sudo.log" "$out"
 
   printf '@includedir /etc/sudoers.d\n' >>"$root/etc/sudoers"
   printf 'ana ALL=(ALL) NOPASSWD: ALL\n' >"$root/etc/sudoers.d/viejo.bak"
