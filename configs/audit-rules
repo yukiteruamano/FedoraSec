@@ -1,0 +1,65 @@
+## /etc/audit/rules.d/50-fedsec.rules - instalado por "fedsec install auditd".
+## Al instalar se quitan las vigilancias (-w) cuyo directorio padre no existe
+## en este equipo: auditctl dejaria de cargar las reglas siguientes al llegar a
+## una. (Vigilar un fichero que aun no existe, como el socket de Docker con el
+## daemon parado, si se puede.)
+## Aplicar: augenrules --load. Consultar: ausearch -i -k fedsec-docker (o
+## cualquier otra clave de abajo). Sin "-e 2": las reglas se pueden recargar.
+## "Old style watch rules are slower" al cargar es solo un aviso de audit 4.
+
+## Vaciar antes de cargar: el kernel conserva las reglas al parar auditd y
+## volver a anadirlas falla ("Rule exists"). augenrules sube el -D al principio
+## de audit.rules, asi que no borra las de otros ficheros de rules.d/.
+-D
+
+## Docker: quien habla con el daemon es root en el equipo
+-w /run/docker.sock -k fedsec-docker
+-w /etc/docker -p wa -k fedsec-docker
+
+## Privilegios y cuentas
+-w /etc/sudoers -p wa -k fedsec-privilegios
+-w /etc/sudoers.d -p wa -k fedsec-privilegios
+-w /etc/passwd -p wa -k fedsec-cuentas
+-w /etc/shadow -p wa -k fedsec-cuentas
+-w /etc/group -p wa -k fedsec-cuentas
+-w /etc/gshadow -p wa -k fedsec-cuentas
+-w /etc/pam.d -p wa -k fedsec-cuentas
+
+## Acceso remoto
+-w /etc/ssh/sshd_config -p wa -k fedsec-ssh
+-w /etc/ssh/sshd_config.d -p wa -k fedsec-ssh
+-w /root/.ssh -p wa -k fedsec-ssh
+
+## Criptografia: las CA de confianza y las politicas son lo que decide que
+## conexiones se aceptan (una CA metida a mano cifra el trafico de todos)
+-w /etc/pki/ca-trust -p wa -k fedsec-cripto
+-w /etc/crypto-policies -p wa -k fedsec-cripto
+
+## SELinux: quien pueda escribir aqui apaga el control de acceso obligatorio
+-w /etc/selinux -p wa -k fedsec-selinux
+
+## Firewall, arranque y tareas programadas
+-w /etc/ufw -p wa -k fedsec-firewall
+-w /etc/systemd/system -p wa -k fedsec-arranque
+-w /etc/sysctl.d -p wa -k fedsec-arranque
+-w /etc/modprobe.d -p wa -k fedsec-arranque
+-w /etc/cron.d -p wa -k fedsec-cron
+-w /etc/cron.daily -p wa -k fedsec-cron
+-w /etc/cron.weekly -p wa -k fedsec-cron
+-w /var/spool/cron -p wa -k fedsec-cron
+
+## fedsec: si alguien toca su configuracion o sus copias, se entera el informe
+-w /etc/fedsec -p wa -k fedsec-propio
+-w /var/lib/fedsec -p wa -k fedsec-propio
+
+## Las llamadas al sistema de 32 bits (binarios i386, int 0x80) tienen otros
+## numeros: sin su regla b32 pasan sin dejar rastro. Con un kernel sin
+## CONFIG_COMPAT el instalador quita las b32.
+
+## Carga y descarga de modulos del kernel
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k fedsec-modulos
+-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -k fedsec-modulos
+
+## Programas que un usuario ejecuta como root (con sudo, su o un binario SUID)
+-a always,exit -F arch=b64 -S execve -C uid!=euid -F euid=0 -k fedsec-root
+-a always,exit -F arch=b32 -S execve -C uid!=euid -F euid=0 -k fedsec-root

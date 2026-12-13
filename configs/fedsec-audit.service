@@ -1,0 +1,30 @@
+# /etc/systemd/system/fedsec-audit.service - instalado por "fedsec install cron".
+# Auditoria semanal de fedsec como servicio oneshot; lo dispara
+# fedsec-audit.timer. Es el mecanismo nativo de Fedora: no depende de que
+# cronie este instalado. Para quien tenga cronie, configs/fedsec-cron hace lo
+# mismo desde /etc/cron.weekly/fedsec.
+#
+# El informe (solo WARN y FAIL) se anade a /var/log/fedsec.log; el instalador
+# deja ese fichero en root:root 0600. Si el informe trae algun FAIL, fedsec sale
+# con 1 y el servicio queda en failed: esa es la senal (systemctl --failed,
+# journalctl -u fedsec-audit). El resumen completo esta en el propio log.
+#
+# Sin sandbox a proposito: la auditoria lee medio sistema (/etc, /proc, /sys,
+# /var) y pregunta a rpm, dnf5, systemctl y auditctl. NoNewPrivileges,
+# ProtectSystem o ProtectProc o ReadWritePaths= solo conseguiran que el informe
+# salga incompleto o que la unidad no arranque; si algun dia se anaden, hay que
+# comprobar con "fedsec audit --problems" que no falta nada.
+
+[Unit]
+Description=fedsec: auditoria semanal del sistema
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+# el informe es para root: que el fichero nuevo no salga legible por todos
+UMask=0077
+ExecStartPre=/bin/sh -c 'umask 077; printf "\n== %s ==\n" "$(date -Is)" >>/var/log/fedsec.log'
+ExecStart=/opt/fedsec/bin/fedsec audit --problems --save
+StandardOutput=append:/var/log/fedsec.log
+StandardError=inherit

@@ -1,0 +1,22 @@
+# /etc/systemd/system/fedsec-audit.timer - instalado por "fedsec install cron".
+# Dispara fedsec-audit.service una vez por semana. Persistent=true: si el equipo
+# estaba apagado a la hora que tocaba, la auditoria se hace al arrancar (no se
+# salta la semana). RandomizedDelaySec reparte la carga: no todos los equipos
+# a la vez a las 00:00 del lunes.
+#
+# "weekly" es valido en systemd.time (equivale a Mon 00:00); comprobado con
+# "systemd-analyze calendar weekly". Activar: systemctl enable --now
+# fedsec-audit.timer (y systemctl list-timers fedsec-audit.timer para ver
+# cuando toca).
+
+[Unit]
+Description=fedsec: auditoria semanal del sistema
+Documentation=man:systemd.timer(5)
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

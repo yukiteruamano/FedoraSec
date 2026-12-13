@@ -1,0 +1,203 @@
+# FedoraSec
+
+Hardening básico y auditoría para un **puesto de trabajo Fedora 44/45**, en bash,
+solo con lo que Fedora ya trae: `bash`, `coreutils`, `systemd`, `util-linux`
+(`flock`), `procps` (`sysctl`), `rpm`/`dnf5`, `firewalld`, `systemd-resolved` y
+`crypto-policies`. Opcionales, para validar o detallar más: `sshd`, `auditctl`,
+`openssl`, `gnutls-cli`, `dockerd`/`podman`, `semanage` y `readelf`.
+
+Funciona igual en la variante tradicional (Workstation/Server) y en la de
+imagen (Silverblue, Kinoite, `bootc`): una sola ruta de código, con
+`lib/platform.sh` como único sitio que sabe en cuál corre.
+
+Lo que hace, por qué y en qué orden está en **[PLAN.md](PLAN.md)**. Cómo probarlo
+en un equipo de verdad, en **[docs/PRUEBA-DE-CAMPO.md](docs/PRUEBA-DE-CAMPO.md)**.
+La migración desde Slackware (qué se borró y por qué) en
+[PLAN-FEDORA.md](PLAN-FEDORA.md).
+
+## Qué NO hace
+
+No duplica lo que Fedora ya hace. `crypto-policies` es la política TLS,
+`systemd-resolved` el DNS, `firewalld` el cortafuegos y `rpm` la base de
+paquetes: fedsec **audita esas piezas** en lugar de instalar alternativas
+propias. Lo que sí añade está en la sección 2 de `PLAN.md`.
+
+Tampoco instala paquetes, ni compila kernels, ni sustituye ficheros del
+sistema: solo escribe drop-ins nuevos y, donde hace falta, añade líneas al
+final de un fichero existente dejando comentado lo anterior.
+
+## Estructura
+
+```
+install.sh                 instala, actualiza, comprueba o desinstala fedsec en /opt/fedsec
+completions/               completado para bash (fedsec.bash) y zsh (_fedsec)
+tools/chromium-ciphers.sh  quita las suites TLS débiles de Chrome, Chromium y Brave (por usuario)
+bin/fedsec                 CLI: audit | kconfig | diff | install | list-backups | rollback | restore | browsers
+lib/platform.sh            lo único que cambia entre tradicional y atómica (systemctl, kargs, rpm, restorecon)
+lib/fedora/                lo que solo existe en Fedora (crypto-policies, resolved, dnf5/rpm-ostree, SELinux)
+lib/common.sh              salida, contadores, rutas inyectables (--root, tests)
+lib/sysctl.sh              auditoría/aplicación de sysctl y solapamientos con /etc/sysctl.conf
+lib/kernel_cmdline.sh      parámetros de arranque que Fedora no pone (grubby / rpm-ostree kargs)
+lib/kconfig.sh             config del kernel: requisitos de contenedores, LSM, hardening
+lib/ssh.sh                 sshd y cliente ssh: drop-in, valores efectivos, guardián de bloqueo
+lib/services.sh            servicios systemd que conviene apagar y puertos a la escucha con su proceso
+lib/system.sh              montajes, cuentas, permisos, SUID y capacidades
+lib/privesc.sh             escalada local: sudoers, su, PAM, PATH de root, cuentas, homes, unidades y cron
+lib/boot.sh                CPU, estado del kernel, cifrado de disco, GRUB2/BLS, Secure Boot, USB
+lib/secrets.sh             permisos de credenciales de desarrollo, claves SSH y claves de sshd
+lib/fstab.sh               opciones de /etc/fstab para el próximo arranque
+lib/logging.sh             journald, rsyslog opcional, logrotate, AIDE y volcados de memoria
+lib/postfix.sh             Postfix solo local: ediciones de main.cf, master.cf y aliases, y su auditoría
+lib/editconf.sh            edición sin borrar nada (comenta lo anterior): clave=valor e INI con secciones
+lib/nfs.sh                 cliente NFSv3: puertos fijos de statd/lockd en /etc/nfs.conf y su auditoría
+lib/avahi.sh               Avahi limitado a tu red (allow-interfaces, check-response-ttl) y su auditoría
+lib/needrestart.sh         reinicios pendientes: despliegue de ostree, kernel nuevo, bibliotecas sustituidas
+lib/fedora/dnf.sh          dnf5 (firmas, repos, actualizaciones, avisos) y rpm-ostree/bootc en la atómica
+lib/fedora/firewall.sh     firewalld: zonas, servicios abiertos y el aviso del bypass de Docker
+lib/fedora/selinux.sh      modo, booleanos, denegaciones AVC y deriva de etiquetas
+lib/fedora/resolved.sh     systemd-resolved: DNSSEC, DoT, stub y el aviso de DNS rebinding
+lib/fedora/cryptopolicy.sh política TLS efectiva (crypto-policies) y variables laxantes
+lib/docker.sh              daemon.json, grupo docker, daemon por TCP y socket, almacenamiento
+lib/containers.sh          contenedores en marcha: privilegiados, socket, montajes, puertos, límites
+lib/desktop.sh             escritorio: X11/Wayland, GNOME, polkit, políticas de navegadores
+lib/flatpakpol.sh          políticas de los navegadores de Flatpak (dónde las lee cada uno)
+lib/netmgr.sh              NetworkManager: permisos, perfiles Wi-Fi, MAC e IPv6
+lib/nmvpn.sh               VPN de NetworkManager: WireGuard y OpenVPN
+lib/state.sh               avisos aceptados y comparación con la auditoría guardada
+lib/backup.sh              copias de seguridad, rollback y restore
+lib/install.sh             instalación: validación previa, copia y vuelta atrás si falla
+configs/                   configuraciones que se instalan (y los *-original de referencia)
+tests/run.sh               tests sin root (carga tests/test_*.sh por glob)
+tests/fixtures/            datos de test (configuración de Postfix, árboles /proc falsos)
+docs/PRUEBA-DE-CAMPO.md    qué hacer en un equipo real, en qué orden
+```
+
+| Config del proyecto        | Destino                                          | Componente |
+|----------------------------|--------------------------------------------------|------------|
+| `90-local-sysctl.conf`     | `/etc/sysctl.d/90-local-sysctl.conf`             | `sysctl`   |
+| —  (kargs)                 | línea de arranque: `grubby` / `rpm-ostree kargs` | `cmdline`  |
+| —  (política)              | `update-crypto-policies` (sin fichero propio)    | `crypto`   |
+| `resolved-fedsec.conf`     | `/etc/systemd/resolved.conf.d/90-fedsec.conf`    | `dns` (solo si se nombra) |
+| `modprobe-hardening.conf`  | `/etc/modprobe.d/hardening.conf`                 | `modprobe` |
+| `sshd-hardening.conf`      | `/etc/ssh/sshd_config.d/50-hardening.conf` (0600) | `ssh`     |
+| `ssh-client-hardening.conf`| `/etc/ssh/ssh_config.d/50-hardening.conf`        | `ssh-client` |
+| `sudoers-hardening`        | `/etc/sudoers.d/50-fedsec` (0440): `use_pty`, registro, `secure_path` | `sudoers` |
+| `docker-daemon.json`       | `/etc/docker/daemon.json` (no pisa uno existente) | `docker`  |
+| `audit-rules`              | `/etc/audit/rules.d/50-fedsec.rules` (0640), sin las rutas que no existen | `auditd` |
+| `fedsec-audit.service`     | `/etc/systemd/system/fedsec-audit.service`       | `cron`    |
+| `fedsec-audit.timer`       | `/etc/systemd/system/fedsec-audit.timer`         | `cron`    |
+| `fedsec-cron`              | `/etc/cron.weekly/fedsec` (0755), alternativa con cronie | `cron` |
+| `firefox-policies.json`    | `/etc/firefox/policies/policies.json`: TLS, HTTPS obligatorio, sin DoH propio, extensiones solo de addons.mozilla.org, sin telemetría, IA bloqueada (no pisa uno existente, salvo el que instaló una versión anterior); también en la extensión `org.mozilla.firefox.systemconfig` del Firefox de Flatpak | `mozilla` |
+| `mozilla-policies.json`    | `/etc/thunderbird/policies/policies.json` (no pisa uno existente) | `mozilla` |
+| `chromium-policies.json`   | HTTPS obligatorio, `DnsOverHttpsMode: off`, sin extensiones de fuera de la tienda, sin telemetría, sin IA, en `/etc/chromium/policies/managed/`, `/etc/opt/chrome/policies/managed/` y `/etc/brave/policies/managed/` (`fedsec.json`), solo de los navegadores instalados; Chromium de Flatpak, en su extensión `org.chromium.Chromium.Extension.fedsec` | `chromium` |
+| `brave-policies.json`      | Solo Brave (`/etc/brave/policies/managed/fedsec-brave.json`, también el de Flatpak): sin Tor ni VPN de Brave, sin P3A, sin Web Discovery, sin Leo ni IA local, sin Web3 y sin News/Talk | `chromium` |
+| `postfix-local.cf`         | `/etc/postfix/main.cf`: **solo** cambia esos parámetros (lo anterior queda comentado) | `postfix` (solo si se nombra) |
+| `nm-privacy.conf`          | `/etc/NetworkManager/conf.d/50-fedsec-privacy.conf`: MAC Wi-Fi distinta en cada red, IPv6 sin la MAC y con direcciones temporales | `networkmanager` (solo si se nombra) |
+
+`install` sin componentes instala todos menos `dns`, `networkmanager`, `postfix`,
+`nfs`, `avahi`, `cmdline` y `crypto`, que solo se aplican si los nombras.
+`cmdline` y `crypto` no escriben ficheros, así que ni la copia de seguridad ni
+`restore` los deshacen: `cmdline` imprime la orden que lo revierte y `crypto`
+solo cambia la política que nombres
+(`fedsec install --apply --crypto-policy POLÍTICA crypto`).
+
+**Cada fichero escrito se reetiqueta** con `restorecon`: en Fedora un drop-in con
+contexto `default_t` no lo lee nadie y el fallo es silencioso.
+
+## Instalación
+
+```bash
+sudo ./install.sh                    # deja el programa en /opt/fedsec, de root
+sudo /opt/fedsec/install.sh --check  # ficheros intactos + SELinux
+```
+
+Todo lo de fedsec vive bajo el prefijo (programa, librerías, configs,
+completados y documentación): no se escribe nada en `/usr` ni en `/etc`. Las
+copias de seguridad de lo que fedsec cambie en el sistema siguen en
+`/var/lib/fedsec/backups` (son datos del sistema auditado, no del programa).
+
+La instalación es atómica: se prepara en un directorio aparte, se verifica y
+solo entonces sustituye a la anterior. Si algo falla, la anterior se queda.
+
+Para escribir solo `fedsec` y tener completado con el tabulador:
+
+```bash
+# bash: en ~/.bashrc (también en el de root)
+export PATH="$PATH:/opt/fedsec/bin"
+source /opt/fedsec/completions/fedsec.bash
+
+# zsh: en ~/.zshrc, antes de compinit
+path+=(/opt/fedsec/bin)
+fpath=(/opt/fedsec/completions $fpath)
+```
+
+## Uso
+
+```
+fedsec audit [--deep] [--problems] [--only SECCION...] [--save]
+fedsec kconfig [FICHERO]
+fedsec diff [componente...]
+fedsec install [--apply] [--force] [componente...]
+fedsec list-backups | rollback [--dry-run] ID | restore [--dry-run] [componente...]
+fedsec browsers [--check | --apply | --undo] [usuario...]
+fedsec accept TEXTO | --remove TEXTO | --list
+```
+
+`audit` solo lee. Sale con 1 si hay algún FAIL. `--problems` deja el informe en
+lo que hay que mirar, `--save` guarda el resultado para que la siguiente
+auditoría diga **qué es nuevo** (que es lo único que se lee de un informe
+largo), y `--only` se queda con las secciones que nombres.
+
+`install` sin `--apply` es una simulación: enseña el diff. Con `--apply`
+valida todo antes de escribir, guarda copia de cada fichero que cambia y
+deshace el componente entero si la validación final falla.
+
+Secciones del informe:
+
+```
+sysctl kconfig cmdline crypto browsers system ssh services time fstab privesc
+secrets boot logging mail packages nfs avahi docker containers desktop
+networkmanager dns deep
+```
+
+`deep` (world-writable, SUID, binarios sin paquete) solo se hace con `--deep`.
+
+## Garantías del instalador
+
+- **Nada se reescribe entero.** Un parámetro activo con otro valor se comenta
+  (`# [fedsec] … antes:`) y el nuevo va debajo. Así puedes comparar con el
+  fichero nuevo del paquete y volver a ejecutar `install`.
+- **Todo o nada por componente.** Se valida con la herramienta real antes de
+  escribir (`sshd -t`, `visudo -c`, `postfix check`, `dockerd --validate`,
+  `firewall-cmd --check-config`, `systemd-analyze verify`, `augenrules --check`)
+  y si el resultado no es válido se revierte el componente.
+- **Reversible.** Cada operación guarda el estado anterior y se deshace con
+  `rollback <id>`; `restore` devuelve todo a como estaba antes del primer
+  `install`.
+- **Cortar a medias no deja el sistema a medio camino**: un error, un Ctrl-C o
+  una señal deshacen lo que ya se había cambiado.
+
+## Desarrollo
+
+```bash
+make lint    # bash -n + shellcheck -x -S warning
+make test    # tests sin root contra árboles / y /proc falsos
+make check   # las dos cosas
+```
+
+Los módulos se cargan por glob (`lib/*.sh`, `lib/fedora/*.sh`, `common.sh`
+primero) y los tests también (`tests/test_*.sh`): añadir un módulo o un test es
+dejar el fichero. Nada fuera de `lib/platform.sh` debe **ejecutar** `rpm-ostree`,
+`grubby` ni `restorecon` (nombrarlos en un mensaje al usuario sí: "en una imagen
+se añade con `rpm-ostree install`"), y `/etc/rc.d` no debe aparecer en ninguna
+parte: Fedora es systemd.
+
+## Kernel
+
+Fedora no permite compilar el kernel en la variante de imagen y no lo necesita.
+`fedsec kconfig` compara el `.config` del kernel en marcha (Fedora lo deja en
+`/usr/lib/modules/$(uname -r)/config`; no hay `/proc/config.gz`) contra
+`configs/fedora-kernel-hardening.config` y
+`configs/fedora-kernel-container.config`, que se derivaron del kernel real de
+Fedora 45. El endurecimiento que sí queda por hacer va por línea de arranque:
+`fedsec install --apply cmdline`.

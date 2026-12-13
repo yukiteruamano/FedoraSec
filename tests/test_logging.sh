@@ -1,0 +1,224 @@
+# shellcheck shell=bash
+# Tests de lib/logging.sh en Fedora: journald como registro de verdad, rsyslog
+# opcional, logrotate.timer, auditd por systemd, AIDE de los repos y la
+# auditoria semanal como timer (no solo cron).
+
+# usage: logging_fake_journald ROOT CLAVE VALOR -> /etc/systemd/journald.conf
+logging_fake_journald() {
+  local dir="$1/etc/systemd"
+  mkdir -p "$dir"
+  printf '%s=%s\n' "$2" "$3" >"$dir/journald.conf"
+}
+
+test_logging_journald_volatile_fails() {
+  local root="$WORK/lg-vol" out
+  logging_fake_journald "$root" Storage volatile
+  printf 'SystemMaxUse=50M\n' >>"$root/etc/systemd/journald.conf"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_journald)
+  assert_contains "journald: Storage=volatile => FAIL (no sobrevive al reinicio)" \
+    "[FAIL] journald no guarda nada en disco (Storage=volatile)" "$out"
+  assert_contains "journald: SystemMaxUse acotado => PASS" "[PASS] journald acotado a 50M" "$out"
+}
+
+test_logging_journald_persistent_passes() {
+  local root="$WORK/lg-pers" out
+  mkdir -p "$root/etc/systemd/journald.conf.d"
+  printf 'Storage=persistent\n' >"$root/etc/systemd/journald.conf"
+  printf 'SystemMaxUse=200M\n' >"$root/etc/systemd/journald.conf.d/50-fedsec.conf"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_journald)
+  assert_contains "journald: Storage=persistent => PASS" \
+    "[PASS] journald guarda los registros en disco (Storage=persistent)" "$out"
+  assert_contains "journald: conf.d se lee igual que journald.conf" "[PASS] journald acotado a 200M" "$out"
+}
+
+test_logging_journald_auto_depends_on_the_directory() {
+  local root="$WORK/lg-auto" out
+  mkdir -p "$root/etc/systemd" "$root/etc"
+  # auto es el valor de serie: escribe en /var/log/journal solo si existe
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_journald)
+  assert_contains "journald: Storage=auto sin /var/log/journal => WARN" \
+    "[WARN] journald con Storage=auto y sin /var/log/journal" "$out"
+  mkdir -p "$root/var/log/journal"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_journald)
+  assert_contains "journald: Storage=auto con /var/log/journal => PASS" \
+    "[PASS] journald guarda en /var/log/journal" "$out"
+}
+
+test_logging_journald_last_file_wins() {
+  local root="$WORK/lg-order" out
+  logging_fake_journald "$root" Storage persistent
+  mkdir -p "$root/etc/systemd/journald.conf.d"
+  printf 'Storage=volatile\n' >"$root/etc/systemd/journald.conf.d/90-tarde.conf"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_journald)
+  assert_contains "journald: gana el ultimo fichero (volatile en conf.d)" \
+    "[FAIL] journald no guarda nada en disco (Storage=volatile)" "$out"
+  assert_eq "journald: el persistent pisado no se anuncia" 0 "$(grep -c 'persistent' <<<"$out" || true)"
+}
+
+test_logging_without_rsyslog_is_not_a_failure() {
+  local root="$WORK/lg-norsys" out
+  mkdir -p "$root/etc"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_syslog)
+  assert_contains "rsyslog: sin /etc/rsyslog.conf => INFO, no es un fallo" "[INFO] sin rsyslog" "$out"
+  assert_contains "rsyslog: dice con que se mira el journal" "journalctl -u sshd -u sudo" "$out"
+  assert_eq "rsyslog: sin rsyslog no hay FAIL" 0 "$(grep -c 'FAIL' <<<"$out" || true)"
+  assert_eq "rsyslog: sin rsyslog no hay WARN" 0 "$(grep -c 'WARN' <<<"$out" || true)"
+}
+
+test_logging_rsyslog_optional_checks() {
+  local root="$WORK/lg-rsys" out
+  mkdir -p "$root/etc" "$root/etc/systemd/system/timers.target.wants"
+  printf '*.info;authpriv.none -/var/log/messages\n' >"$root/etc/rsyslog.conf"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_syslog)
+  assert_contains "rsyslog: sin authpriv => WARN" "[WARN] /etc/rsyslog.conf no guarda authpriv" "$out"
+  assert_contains "rsyslog: instalado y sin habilitar => se pide enable" "systemctl enable --now rsyslog" "$out"
+  printf 'auth,authpriv.* /var/log/secure\n' >>"$root/etc/rsyslog.conf"
+  : >"$root/etc/systemd/system/rsyslog.service"
+  ln -s ../rsyslog.service "$root/etc/systemd/system/timers.target.wants/rsyslog.service"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_syslog)
+  assert_contains "rsyslog: authpriv => PASS" "[PASS] rsyslog guarda authpriv" "$out"
+  assert_contains "rsyslog: enabled por systemd => PASS" "[PASS] rsyslog arranca con el sistema" "$out"
+}
+
+test_logging_logrotate_timer() {
+  local root="$WORK/lg-rot" out
+  mkdir -p "$root/etc/systemd/system"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_files)
+  assert_contains "logrotate: ni timer ni cron => WARN" "[WARN] logrotate no se ejecuta" "$out"
+  mkdir -p "$root/etc/cron.daily"
+  install -m 0755 /dev/null "$root/etc/cron.daily/logrotate"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_files)
+  assert_contains "logrotate: cron.daily de cronie => PASS" "[PASS] logrotate activo (cron.daily)" "$out"
+  rm -r "$root/etc/cron.daily"
+  : >"$root/etc/systemd/system/logrotate.timer"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_files)
+  assert_contains "logrotate: logrotate.timer => PASS" "[PASS] logrotate activo (logrotate.timer de systemd)" "$out"
+}
+
+# usage: logging_fake_timer ROOT NOMBRE EXECSTART
+logging_fake_timer() {
+  local dir="$1/etc/systemd/system"
+  mkdir -p "$dir"
+  : >"$dir/$2.timer"
+  printf '[Service]\nExecStart=%s\n' "$3" >"$dir/$2.service"
+}
+
+test_logging_fedsec_timer_is_scheduled() {
+  local root="$WORK/lg-timer" out
+  mkdir -p "$root/etc"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_schedule)
+  assert_contains "timer: sin nada programado => INFO" "[INFO] fedsec audit no esta programado" "$out"
+  assert_contains "timer: el INFO propone el timer de systemd" "fedsec-audit.timer" "$out"
+  logging_fake_timer "$root" otro "/usr/local/bin/otra-cosa"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_schedule)
+  assert_contains "timer: un timer ajeno no cuenta" "[INFO] fedsec audit no esta programado" "$out"
+  logging_fake_timer "$root" fedsec-audit "/opt/fedsec/bin/fedsec audit --problems --save"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_schedule)
+  assert_contains "timer: fedsec-audit.timer habilitado => PASS" \
+    "[PASS] fedsec audit esta programado (timer de systemd)" "$out"
+}
+
+test_logging_cron_still_works() {
+  local root="$WORK/lg-cron" out
+  mkdir -p "$root/etc/cron.weekly"
+  printf '#!/bin/sh\n/opt/fedsec/bin/fedsec audit\n' >"$root/etc/cron.weekly/fedsec"
+  chmod 0644 "$root/etc/cron.weekly/fedsec"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_schedule)
+  assert_contains "cron: script sin +x (run-parts lo salta) => INFO" "[INFO] fedsec audit no esta programado" "$out"
+  chmod 0755 "$root/etc/cron.weekly/fedsec"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_schedule)
+  assert_contains "cron: cron.weekly/fedsec => sigue valiendo como alternativa" \
+    "[PASS] fedsec audit esta programado (cron)" "$out"
+}
+
+test_logging_aide_recommends_fedora_package() {
+  local root="$WORK/lg-aide" out
+  mkdir -p "$root/etc" "$root/usr/bin"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_integrity)
+  assert_contains "AIDE: ausente => INFO con el paquete de Fedora" "dnf5 install aide" "$out"
+  assert_eq "AIDE: ya no se habla de SlackBuilds" 0 "$(grep -c 'SlackBuilds' <<<"$out" || true)"
+  out=$(FEDSEC_SYSROOT="$root" FEDSEC_VARIANT=fedora-atomic logging_audit_integrity)
+  assert_contains "AIDE: en la atomica se instala en un contenedor" "toolbox run sudo dnf5 install aide" "$out"
+  install -m 0755 /dev/null "$root/usr/bin/aide"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_integrity)
+  assert_contains "AIDE: instalado sin base => WARN" "[WARN] AIDE instalado pero sin base de datos" "$out"
+  mkdir -p "$root/var/lib/aide"
+  : >"$root/var/lib/aide/aide.db.gz"
+  out=$(FEDSEC_SYSROOT="$root" FEDSEC_VARIANT=fedora-atomic logging_audit_integrity)
+  assert_contains "AIDE: con base => PASS" "[PASS] AIDE instalado y con base de datos" "$out"
+  assert_contains "AIDE: en la atomica la base se limita a /etc y /var" \
+    "limita aide.conf a /etc, /usr/local, /opt y /var/lib/fedsec" "$out"
+}
+
+test_logging_auditd_uses_systemd() {
+  local root="$WORK/lg-auditd" out
+  mkdir -p "$root/etc/systemd/system/timers.target.wants" "$root/usr/sbin" "$root/etc/audit/rules.d"
+  install -m 0755 /dev/null "$root/usr/sbin/auditd"
+  printf -- '-D\n' >"$root/etc/audit/rules.d/50-fedsec.rules"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_contains "auditd: service sin habilitar => WARN" "[WARN] auditd instalado pero no arranca" "$out"
+  assert_contains "auditd: el arreglo es systemctl enable" "systemctl enable --now auditd" "$out"
+  : >"$root/etc/systemd/system/auditd.service"
+  ln -s ../auditd.service "$root/etc/systemd/system/timers.target.wants/auditd.service"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_contains "auditd: habilitado => PASS" "[PASS] auditd arranca con el sistema (auditd.service)" "$out"
+  assert_eq "auditd: nada de rc.auditd" 0 "$(grep -c 'rc.auditd' <<<"$out" || true)"
+}
+
+test_logging_no_slackware_leftovers() {
+  local bad
+  bad=$(grep -nE '/etc/rc\.d|rc\.syslog|rc\.rsyslogd|SlackBuilds|/var/log/syslog|/etc/syslog\.conf' \
+    "$PROJECT/lib/logging.sh" | grep -v '^[0-9]*: *#' || true)
+  assert_eq "logging: cero referencias a Slackware fuera de comentarios" "" "$bad"
+  bad=$(grep -nE '/etc/rc\.d|rc\.syslog' "$PROJECT/configs/audit-rules" | grep -v '^[0-9]*: *#' || true)
+  assert_eq "audit-rules: cero /etc/rc.d" "" "$bad"
+  bad=$(grep -nE 'rc\.d|/var/log/syslog' "$PROJECT/configs/fedsec-cron" | grep -v '^[0-9]*: *#' || true)
+  assert_eq "fedsec-cron: cero rc.d y cero /var/log/syslog" "" "$bad"
+}
+
+test_logging_audit_rules_are_fedora() {
+  local rules="$PROJECT/configs/audit-rules"
+  assert_contains "audit-rules: vigila las unidades de systemd" "-w /etc/systemd/system -p wa -k fedsec-arranque" "$(cat "$rules")"
+  assert_contains "audit-rules: vigila las CA de confianza" "-w /etc/pki/ca-trust -p wa -k fedsec-cripto" "$(cat "$rules")"
+  assert_contains "audit-rules: vigila las politicas criptograficas" "-w /etc/crypto-policies -p wa -k fedsec-cripto" "$(cat "$rules")"
+  assert_contains "audit-rules: vigila SELinux" "-w /etc/selinux -p wa -k fedsec-selinux" "$(cat "$rules")"
+  assert_contains "audit-rules: vigila lo de fedsec" "-w /var/lib/fedsec -p wa -k fedsec-propio" "$(cat "$rules")"
+  assert_contains "audit-rules: el socket de Docker es /run/docker.sock" "-w /run/docker.sock -k fedsec-docker" "$(cat "$rules")"
+  assert_eq "audit-rules: vacia antes de cargar" 1 "$(grep -cx -- '-D' "$rules" || true)"
+  assert_eq "audit-rules: nada de Docker de Slackware" 0 "$(grep -cE 'rc\.docker|default/docker' "$rules" || true)"
+}
+
+test_logging_audit_rules_drop_missing_parents() {
+  local root="$WORK/lg-gen" rules
+  mkdir -p "$root/etc/selinux" "$root/etc/ssh"
+  rules=$(FEDSEC_SYSROOT="$root" logging_audit_rules x "$PROJECT/configs")
+  assert_contains "generador: /etc/selinux existe => se vigila" "-w /etc/selinux" "$rules"
+  assert_contains "generador: /etc/ssh existe => se vigila su sshd_config.d" "-w /etc/ssh/sshd_config.d" "$rules"
+  assert_eq "generador: /etc/pki no existe => se quita su vigilancia" 0 "$(grep -c '/etc/pki/ca-trust' <<<"$rules" || true)"
+  assert_eq "generador: /root no existe => se quita la de /root/.ssh" 0 "$(grep -c '/root/.ssh' <<<"$rules" || true)"
+  assert_contains "generador: el padre de /etc/crypto-policies es /etc, que si existe => se queda" \
+    "-w /etc/crypto-policies" "$rules"
+  assert_contains "generador: las de llamadas al sistema no se filtran" "-S execve -C uid!=euid -F euid=0" "$rules"
+}
+
+test_logging_systemd_units_are_valid() {
+  local dir="$WORK/lg-units" out rc=0
+  local -a files=("$PROJECT/configs/fedsec-audit.service" "$PROJECT/configs/fedsec-audit.timer")
+  command -v systemd-analyze >/dev/null 2>&1 || return 0
+  mkdir -p "$dir"
+  # /opt/fedsec/bin/fedsec no existe en el contenedor de pruebas: verify se
+  # quejaria solo de eso, asi que se cambia por un binario que si esta
+  sed 's|^ExecStart=/opt/fedsec/bin/fedsec|ExecStart=/bin/true|' \
+    "$PROJECT/configs/fedsec-audit.service" >"$dir/fedsec-audit.service"
+  cp "$PROJECT/configs/fedsec-audit.timer" "$dir/fedsec-audit.timer"
+  out=$(systemd-analyze verify "$dir/fedsec-audit.timer" "$dir/fedsec-audit.service" 2>&1) || rc=$?
+  assert_eq "systemd: el .timer y el .service son validos (systemd-analyze verify)" 0 "$rc"
+  assert_eq "systemd: verify no se queja de nada" "" "$out"
+  assert_eq "systemd: el timer es semanal" "weekly" "$(sed -n 's/^OnCalendar=//p' "${files[1]}")"
+  assert_contains "systemd: el timer se recupera si el equipo estaba apagado" "Persistent=true" \
+    "$(cat "${files[1]}")"
+  assert_contains "systemd: el servicio escribe en /var/log/fedsec.log" \
+    "StandardOutput=append:/var/log/fedsec.log" "$(cat "${files[0]}")"
+  assert_contains "systemd: el servicio corre como root" "User=root" "$(cat "${files[0]}")"
+  assert_contains "systemd: el informe no queda legible por todos" "UMask=0077" "$(cat "${files[0]}")"
+}

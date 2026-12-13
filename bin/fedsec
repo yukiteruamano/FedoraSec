@@ -1,0 +1,420 @@
+#!/bin/bash
+# fedsec - Auditoria y hardening basico para Fedora (tradicional y atomica).
+set -Eeuo pipefail
+
+FEDSEC_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+readonly FEDSEC_HOME
+readonly CONFIGS_DIR="$FEDSEC_HOME/configs"
+readonly BROWSERS_TOOL="$FEDSEC_HOME/tools/chromium-ciphers.sh"
+
+# Los modulos se cargan por glob: common.sh primero (define el informe y las
+# rutas) y despues lib/ y lib/fedora/. Anadir un modulo es dejar el fichero.
+# shellcheck source=/dev/null
+source "$FEDSEC_HOME/lib/common.sh"
+for _fedsec_lib in "$FEDSEC_HOME"/lib/*.sh "$FEDSEC_HOME"/lib/fedora/*.sh; do
+  [[ -r "$_fedsec_lib" ]] || continue          # el glob sin ficheros se queda literal
+  [[ "${_fedsec_lib##*/}" == common.sh ]] && continue
+  # shellcheck source=/dev/null
+  source "$_fedsec_lib"
+done
+unset _fedsec_lib
+
+# Con set -e un fallo no previsto terminaba el script sin decir nada (asi se
+# "colgaba" audit --deep). ERR dice donde; EXIT cubre lo que ERR no ve (p.ej.
+# un $(<fichero) que no existe). Las salidas previstas usan quit/die.
+# usage: on_error LINEA COMANDO
+on_error() {
+  ((BASH_SUBSHELL == 0)) || return 0
+  log_error "fallo inesperado en ${FUNCNAME[1]:-main} (${BASH_SOURCE[1]##*/}:$1): $2"
+  FEDSEC_EXPLAINED=1
+}
+
+on_exit() {
+  local rc=$?
+  # Ni un error dentro de la limpieza debe cortar la limpieza
+  trap - ERR
+  set +e
+  if ((rc != 0)); then backup_abort; fi
+  tmp_cleanup
+  if ((rc != 0 && !FEDSEC_EXPLAINED)); then
+    log_error "terminado por un error inesperado (codigo $rc): revisa el mensaje anterior"
+  fi
+  exit "$rc"
+}
+
+# usage: on_signal NOMBRE CODIGO -> Ctrl-C o kill: se dice, y on_exit deshace
+# lo que estuviera a medias
+on_signal() {
+  log_error "interrumpido ($1)"
+  quit "$2"
+}
+trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
+trap on_exit EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+trap 'on_signal HUP 129' HUP
+
+# usage: check_trusted_home WRITES(0|1) -> como root, el codigo que se ejecuta
+# (esta carpeta) solo debe poder cambiarlo root. Si no: aviso, o error si el
+# comando escribe en el sistema.
+check_trusted_home() {
+  local bad
+  is_root || return 0
+  bad=$(untrusted_path "$FEDSEC_HOME")
+  [[ -n "$bad" ]] || return 0
+  if (($1)); then
+    die "$bad no es de root o lo puede modificar otro usuario: quien lo cambie ejecuta codigo como root. Instala fedsec con './install.sh' (lo deja en /opt/fedsec, de root) y usalo desde alli"
+  fi
+  log_info "AVISO: $bad no es de root o lo puede modificar otro usuario; como root conviene ejecutar la copia de root que deja ./install.sh en /opt/fedsec."
+}
+
+# Secciones de "audit --only", en el orden del informe. "deep" solo se hace con
+# --deep o si se nombra.
+readonly AUDIT_KEYS=(sysctl kconfig cmdline crypto browsers system ssh services time fstab
+  privesc secrets boot logging mail packages firewall nfs avahi docker containers desktop
+  networkmanager dns selinux deep)
+
+usage() {
+  cat <<EOF
+uso: fedsec [--root DIR] <comando> [opciones]
+
+Comandos:
+  audit [--deep] [--problems] [--only SECCION...] [--save]
+                              Audita el sistema (solo lectura). Sale con 1 si hay FAIL.
+                              --deep anade busquedas lentas (world-writable, SUID,
+                              binarios sin paquete). --problems: solo WARN y FAIL.
+                              --only: solo esas secciones (${AUDIT_KEYS[*]}).
+                              --save (root): guarda el resultado; la siguiente
+                              auditoria completa dice que avisos y puertos son nuevos.
+  accept TEXTO | --remove TEXTO | --list
+                              Avisos aceptados: un WARN o FAIL que contenga TEXTO sale
+                              como [ACEPTADO] y no cuenta (/etc/fedsec/aceptados).
+  kconfig [FICHERO]           Audita una config de kernel (.config o config.gz) contra
+                              configs/kernel-*.config. Sin FICHERO: la del kernel en marcha.
+  diff [componente...]        Muestra que cambiaria install (no escribe nada).
+  install [--apply] [--force] [--crypto-policy POLITICA] [comp...]
+                              Instala las configs de configs/. Sin --apply es simulacion.
+                              Con --apply valida todo, copia cada fichero que cambia
+                              y aplica (sysctl en caliente). No instala lo de un
+                              programa que no esta (Docker, Firefox, GnuTLS...).
+                              --force: instala ssh aunque nadie tenga claves
+                              autorizadas (te puedes quedar sin acceso por SSH).
+                              --crypto-policy: la politica que aplica el
+                              componente crypto (sin ella, crypto solo explica).
+  list-backups                Lista las copias y que cambiaria deshacer cada una.
+  rollback [--dry-run] <id>   Deshace una copia concreta (un install, restore o rollback).
+                              Comprueba antes que la copia esta integra y guarda el
+                              estado actual en otra copia. --dry-run: solo lo muestra.
+  restore [--dry-run] [comp...]  Devuelve lo que fedsec cambio (todo, o solo esos
+  --restore [--dry-run] [comp...] componentes) a su original, antes del primer
+                              install. Guarda el estado actual: se deshace con
+                              rollback <id>.
+  browsers [--check | --apply | --undo] [usuario...]
+                              Chrome, Chromium y Brave (del sistema o de Flatpak, se
+                              detectan solos): suites TLS debiles de cada usuario.
+                              --check (o sin opcion) muestra el estado, --apply
+                              las desactiva y --undo las devuelve. Como root, para todos los usuarios
+                              (o los que se nombren); sin root, solo el tuyo. Con
+                              los navegadores cerrados.
+  help                        Esta ayuda.
+
+Componentes: ${INSTALL_COMPONENTS[*]} (por defecto, todos)
+             ${INSTALL_OPTIONAL[*]} (solo si se nombran)
+
+Si install, rollback o restore se cortan a medias (error, Ctrl-C), lo que ya
+habian cambiado se deshace solo: se aplica todo o nada.
+
+Los ficheros originales del sistema no se sustituyen: a openssl.cnf y
+sshd_config se les anade solo la linea que carga el drop-in del proyecto, y a
+/etc/ufw/after{,6}.rules solo el bloque de ufw-docker.
+
+Como root, ejecutalo desde una carpeta que solo root pueda modificar
+(./install.sh lo instala en /opt/fedsec).
+
+Opciones globales:
+  --root DIR   Trabaja sobre otra raiz (imagen, chroot). Sin acciones en caliente;
+               audit omite lo que solo existe en el sistema en marcha (/proc).
+EOF
+}
+
+# usage: audit_header -> que se audita, cuando y con que permisos
+audit_header() {
+  printf '%sfedsec audit%s  %s  %s\n' "$C_BOLD" "$C_RESET" "$(hostname 2>/dev/null || echo '?')" "$(date '+%Y-%m-%d %H:%M')"
+  if is_live_system; then
+    printf '  sistema en marcha, kernel %s\n' "$(kernel_release)"
+  else
+    printf '  raiz %s (--root): solo ficheros; lo que depende del kernel en marcha se omite\n' "$FEDSEC_SYSROOT"
+  fi
+  if is_root; then
+    printf '  como root: informe completo\n'
+  else
+    printf '  como %s (sin root): informe PARCIAL; las lineas [SKIP] dicen que no se ha podido mirar\n' "$(id -un)"
+  fi
+  printf '  PASS correcto, WARN conviene revisarlo, FAIL hay que corregirlo, INFO dato, SKIP no comprobado\n'
+}
+
+# usage: audit_run SECCION DEEP -> una seccion de "audit"
+audit_run() {
+  case "$1" in
+    sysctl) sysctl_audit "$CONFIGS_DIR/90-local-sysctl.conf" ;;
+    kconfig) kconfig_audit "$CONFIGS_DIR" ;;
+    crypto) crypto_audit ;;
+    cmdline) cmdline_audit ;;
+    browsers) browsers_audit "$BROWSERS_TOOL" ;;
+    system) system_audit "$CONFIGS_DIR" ;;
+    ssh)
+      ssh_audit "$CONFIGS_DIR/sshd-hardening.conf"
+      ssh_client_audit "$CONFIGS_DIR/ssh-client-hardening.conf"
+      ;;
+    services) services_audit ;;
+    time) services_audit_time ;;
+    fstab) fstab_audit ;;
+    privesc) privesc_audit ;;
+    secrets) secrets_audit ;;
+    boot) boot_audit ;;
+    logging) logging_audit ;;
+    mail) mail_audit ;;
+    packages) packages_audit ;;
+    firewall) firewall_audit ;;
+    nfs) nfs_audit ;;
+    avahi) avahi_audit ;;
+    docker) docker_audit "$CONFIGS_DIR" ;;
+    containers) containers_audit ;;
+    desktop) desktop_audit ;;
+    networkmanager) nm_audit ;;
+    dns) resolved_audit ;;
+    selinux) selinux_audit ;;
+    deep) system_audit_deep ;;
+  esac
+}
+
+# usage: audit_keys DEEP SECCION... -> secciones a auditar, en el orden del
+# informe (todas si no se nombra ninguna; "deep" solo con --deep o nombrada)
+audit_keys() {
+  local deep=$1 key
+  shift
+  for key in "${AUDIT_KEYS[@]}"; do
+    if (($#)); then
+      [[ " $* " == *" $key "* || ("$key" == deep && -n "$deep") ]] || continue
+    elif [[ "$key" == deep && -z "$deep" ]]; then
+      continue
+    fi
+    printf '%s\n' "$key"
+  done
+}
+
+cmd_audit() {
+  local deep='' save=0 key
+  local -a only=() keys=()
+  while (($#)); do
+    case "$1" in
+      --deep) deep=--deep ;;
+      --problems) export REPORT_PROBLEMS_ONLY=1 ;;
+      --save) save=1 ;;
+      --only)
+        shift
+        while (($#)) && [[ "$1" != -* ]]; do
+          [[ " ${AUDIT_KEYS[*]} " == *" $1 "* ]] || die "seccion desconocida: $1 (validas: ${AUDIT_KEYS[*]})"
+          only+=("$1")
+          shift
+        done
+        ((${#only[@]})) || die "--only necesita al menos una seccion (${AUDIT_KEYS[*]})"
+        continue
+        ;;
+      *) die "opcion desconocida para audit: $1 (validas: --deep --problems --only SECCION... --save)" ;;
+    esac
+    shift
+  done
+  if ((save)); then
+    ((${#only[@]} == 0)) || die "--save guarda la auditoria completa: no se combina con --only"
+    require_root_for_live
+  fi
+  mapfile -t keys < <(audit_keys "$deep" "${only[@]}")
+  require_configs
+  audit_header
+  check_trusted_home 0
+  state_accept_load
+  for key in "${keys[@]}"; do
+    audit_run "$key" "$deep"
+  done
+  # Con --only faltarian secciones: todo lo de ellas pareceria corregido
+  if ((${#only[@]} == 0)); then state_audit_compare "$deep"; fi
+  if ((save)); then state_audit_save "$deep"; fi
+  report_summary || quit 1
+}
+
+# usage: cmd_accept TEXTO | --remove TEXTO | --list
+cmd_accept() {
+  case "${1:-}" in
+    --list)
+      (($# == 1)) || die "accept --list no admite mas argumentos"
+      state_accept_list
+      ;;
+    --remove)
+      (($# == 2)) || die "uso: fedsec accept --remove 'TEXTO' (entre comillas)"
+      check_trusted_home 1
+      state_accept_change remove "$2"
+      ;;
+    '' | -*) die "uso: fedsec accept 'TEXTO' | --remove 'TEXTO' | --list" ;;
+    *)
+      (($# == 1)) || die "uso: fedsec accept 'TEXTO' (el texto entre comillas, como un solo argumento)"
+      check_trusted_home 1
+      state_accept_change add "$1"
+      ;;
+  esac
+}
+
+# usage: cmd_kconfig [FICHERO] -> audita una config de kernel (por defecto, la del kernel en marcha)
+cmd_kconfig() {
+  (($# <= 1)) || die "uso: fedsec kconfig [FICHERO]"
+  require_configs
+  if [[ -n "${1:-}" && ! -r "$1" ]]; then
+    die "no se puede leer $1"
+  fi
+  check_trusted_home 0
+  kconfig_audit "$CONFIGS_DIR" "${1:-}"
+  report_summary || quit 1
+}
+
+# usage: cmd_restore [--dry-run] [COMPONENTE...]
+cmd_restore() {
+  local dry=0
+  local -a components=() paths=()
+  while (($#)); do
+    case "$1" in
+      --dry-run) dry=1 ;;
+      -*) die "opcion desconocida para restore: $1" ;;
+      *) components+=("$1") ;;
+    esac
+    shift
+  done
+  check_trusted_home $((!dry))
+  if ((${#components[@]})); then
+    install_validate_components "${components[@]}"
+    mapfile -t paths < <(install_component_paths "${components[@]}")
+  fi
+  backup_restore_all "$dry" "${paths[@]}"
+  ((dry)) || verify_after_undo
+}
+
+# usage: cmd_browsers [--apply | --undo] [USUARIO...]
+cmd_browsers() {
+  local action=check
+  local -a names=()
+  while (($#)); do
+    case "$1" in
+      --apply) action=apply ;;
+      --undo) action=undo ;;
+      --check) action=check ;;
+      -*) die "opcion desconocida para browsers: $1" ;;
+      *) names+=("$1") ;;
+    esac
+    shift
+  done
+  if [[ "$action" == check ]]; then check_trusted_home 0; else check_trusted_home 1; fi
+  # Sin "||": desactivaria set -e dentro (ver install_components)
+  BROWSERS_PENDING=0
+  browsers_cmd "$BROWSERS_TOOL" "$action" "${names[@]}"
+  ((BROWSERS_PENDING == 0)) || quit 1
+}
+
+# usage: cmd_rollback [--dry-run] ID
+cmd_rollback() {
+  local dry=0 id=''
+  while (($#)); do
+    case "$1" in
+      --dry-run) dry=1 ;;
+      -*) die "opcion desconocida para rollback: $1" ;;
+      *)
+        [[ -z "$id" ]] || die "rollback admite un solo id (sobra: $1)"
+        id=$1
+        ;;
+    esac
+    shift
+  done
+  [[ -n "$id" ]] || die "uso: fedsec rollback [--dry-run] <id>  (ids: fedsec list-backups)"
+  check_trusted_home $((!dry))
+  backup_rollback "$id" "$dry"
+  ((dry)) || verify_after_undo
+}
+
+# usage: verify_after_undo -> tras un rollback o un restore, comprueba que lo
+# que ha quedado valida (sshd, openssl...). Si no, dice como volver atras.
+verify_after_undo() {
+  [[ -n "$BACKUP_LAST_ID" ]] || return 0
+  install_verify_all && return 0
+  log_error "el estado al que se ha vuelto no es valido. Para deshacer esta operacion: fedsec rollback $BACKUP_LAST_ID"
+  quit 1
+}
+
+# usage: require_configs -> muere si la copia de fedsec esta incompleta
+require_configs() {
+  local file
+  for file in 90-local-sysctl.conf fedora-kernel-container.config \
+    fedora-kernel-hardening.config resolved-fedsec.conf \
+    sshd-hardening.conf ssh-client-hardening.conf \
+    modprobe-hardening.conf; do
+    [[ -r "$CONFIGS_DIR/$file" ]] || die "falta $CONFIGS_DIR/$file: la copia de fedsec esta incompleta (reinstala con ./install.sh)"
+  done
+}
+
+cmd_install() {
+  local apply=0
+  local -a components=()
+  while (($#)); do
+    case "$1" in
+      --apply) apply=1 ;;
+      --force) export INSTALL_FORCE=1 ;;
+      --crypto-policy)
+        [[ -n "${2:-}" && "$2" != -* ]] || die "--crypto-policy necesita una politica (DEFAULT, FUTURE, DEFAULT:SUBPOLITICA...)"
+        INSTALL_CRYPTO_POLICY=$2
+        shift
+        ;;
+      -*) die "opcion desconocida para install: $1" ;;
+      *) components+=("$1") ;;
+    esac
+    shift
+  done
+  if [[ -n "$INSTALL_CRYPTO_POLICY" && " ${components[*]} " != *" crypto "* ]]; then
+    die "--crypto-policy solo sirve con el componente crypto: fedsec install --apply --crypto-policy $INSTALL_CRYPTO_POLICY crypto"
+  fi
+  check_trusted_home "$apply"
+  # Sin "|| quit": desactivaria set -e dentro del instalador (ver install_components)
+  install_components "$CONFIGS_DIR" "$apply" "${components[@]}"
+  ((${#INSTALL_FAILED[@]} == 0)) || quit 1
+}
+
+main() {
+  if [[ "${1:-}" == --root ]]; then
+    [[ -n "${2:-}" && -d "$2" ]] || die "--root necesita un directorio existente"
+    FEDSEC_SYSROOT=$(cd "$2" && pwd)
+    [[ "$FEDSEC_SYSROOT" == / ]] && FEDSEC_SYSROOT=""
+    shift 2
+  fi
+  local cmd=${1:-help}
+  (($#)) && shift
+  case "$cmd" in
+    audit) cmd_audit "$@" ;;
+    kconfig) cmd_kconfig "$@" ;;
+    diff)
+      check_trusted_home 0
+      install_components "$CONFIGS_DIR" 0 "$@"
+      ;;
+    install) cmd_install "$@" ;;
+    list-backups)
+      (($# == 0)) || die "list-backups no admite argumentos"
+      backup_list
+      ;;
+    rollback) cmd_rollback "$@" ;;
+    restore | --restore) cmd_restore "$@" ;;
+    browsers) cmd_browsers "$@" ;;
+    accept) cmd_accept "$@" ;;
+    help | -h | --help) usage ;;
+    *)
+      usage >&2
+      quit 2
+      ;;
+  esac
+}
+
+main "$@"
