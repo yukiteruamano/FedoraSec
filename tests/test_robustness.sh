@@ -249,7 +249,7 @@ test_real_audit_fixes() {
   assert_contains "montajes: fstab ya lo tiene => pide remontar, no editar" "/etc/fstab ya las tiene, pero el montaje actual no: aplica con 'mount -o remount /home'" "$out"
   printf '/dev/sda3 /home ext4 defaults 1 2\n' >"$root/etc/fstab"
   out=$(FEDSEC_SYSROOT=$root FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
-  assert_contains "montajes: fstab sin ellas => pide editarlo" "/home sin nodev,nosuid (un binario SUID en tu home no debe poder dar root): anadelas a su linea de /etc/fstab" "$out"
+  assert_contains "montajes: fstab sin ellas => pide editarlo" "/home sin nodev,nosuid (un binario SUID en tu home no debe poder dar root): anade nodev,nosuid a las opciones de su linea de /etc/fstab" "$out"
 
   # accept_ra en lo no cuenta; en una interfaz real si
   printf 'net.ipv6.conf.all.accept_ra = 0\n' >"$root/s.conf"

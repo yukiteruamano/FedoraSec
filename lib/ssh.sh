@@ -209,6 +209,7 @@ ssh_authorized_users() {
 # ahora (lanzado a mano, sin la unidad habilitada)
 ssh_server_in_use() {
   svc_enabled sshd.service && return 0
+  svc_enabled sshd.socket && return 0
   is_live_system && command -v pgrep >/dev/null 2>&1 && pgrep -x sshd >/dev/null 2>&1
 }
 
@@ -326,7 +327,7 @@ ssh_audit_crypto() {
 
 # usage: ssh_audit REPO_DROPIN
 ssh_audit() {
-  local repo=$1 conf dropin
+  local repo=$1 conf dropin inuse
   section "OpenSSH (sshd)"
   conf=$(sysroot_path /etc/ssh/sshd_config)
   if [[ ! -r "$conf" ]]; then
@@ -338,8 +339,15 @@ ssh_audit() {
   else
     report_warn "sshd_config no carga sshd_config.d/ al principio: el drop-in no gana. Anade '$SSH_INCLUDE_LINE' como primera opcion (sin tocar nada mas) y reinicia sshd"
   fi
+  inuse=1
+  if ! ssh_server_in_use; then
+    inuse=0
+    report_info "sshd no arranca con el sistema ni esta en marcha: esta configuracion no se esta usando (lo que sigue importa si lo activas)"
+  fi
   dropin=$(sysroot_path "$SSH_DROPIN")
-  if [[ ! -e "$dropin" ]]; then
+  if [[ ! -e "$dropin" ]] && ((!inuse)); then
+    report_info "sin drop-in de hardening: ponlo antes de activar sshd (fedsec install --apply ssh)"
+  elif [[ ! -e "$dropin" ]]; then
     report_warn "sin drop-in de hardening ($SSH_INCLUDE_LINE se lee antes de tus opciones, asi que no hace falta tocar el sshd_config): fedsec install --apply ssh"
   elif [[ ! -r "$dropin" ]]; then
     report_skip "$SSH_DROPIN no se puede leer sin root: no se compara con el del proyecto"
@@ -347,14 +355,15 @@ ssh_audit() {
     report_warn "$SSH_DROPIN difiere del proyecto (fedsec diff ssh)"
   fi
   ssh_audit_crypto "$dropin"
-  ssh_server_in_use || report_info "sshd no arranca con el sistema ni esta en marcha: esta configuracion no se esta usando"
-  ssh_audit_effective "$conf"
+  ssh_audit_effective "$conf" "$inuse"
 }
 
-# usage: ssh_audit_effective CONF -> las opciones de SSH_WANTED que aplica sshd
+# usage: ssh_audit_effective CONF [EN_USO] -> las opciones de SSH_WANTED que
+# aplica sshd. Con EN_USO=0 (sshd parado y sin arrancar con el sistema) lo que
+# falta sale en una sola linea INFO: no es un riesgo mientras no se active.
 ssh_audit_effective() {
-  local conf=$1 reason key want have
-  local -a unreadable=()
+  local conf=$1 inuse=${2:-1} reason key want have
+  local -a unreadable=() idle=()
   if reason=$(ssh_files_only_reason); then
     mapfile -t unreadable < <(ssh_config_unreadable "$conf")
     if ((${#unreadable[@]})); then
@@ -374,10 +383,14 @@ ssh_audit_effective() {
     have=${effective[$key]:-}
     if [[ "${have,,}" == "$want" ]]; then
       report_pass "$key $want"
-    else
+    elif ((inuse)); then
       report_warn "$key = ${have:-<por defecto>} (recomendado $want)"
+    else
+      idle+=("$key $want")
     fi
   done
+  ((${#idle[@]} == 0)) ||
+    report_info "si activas sshd, antes fija: $(IFS=,; printf '%s' "${idle[*]}" | sed 's/,/, /g') (fedsec install --apply ssh)"
 }
 
 # --- Cliente ssh (conexiones salientes) ---------------------------------------

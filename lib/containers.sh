@@ -25,7 +25,10 @@ FEDSEC_PODMAN="${FEDSEC_PODMAN:-podman}"
 # dispositivos: "/dev/x ..."; memoria en bytes (0 = sin limite); pids vacio,
 # "<nil>", 0 o -1 = sin limite
 # shellcheck disable=SC2016  # plantilla de Go, no variables de bash
-readonly CONTAINERS_FORMAT='{{.Name}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.SecurityOpt}}|{{.Config.User}}|{{range .Mounts}}{{.Source}}>{{.Destination}}>{{.RW}} {{end}}|{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}:{{.HostPort}}/{{$p}} {{end}}{{end}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}|{{.HostConfig.CgroupnsMode}}|{{range .HostConfig.Devices}}{{.PathOnHost}} {{end}}|{{.HostConfig.Memory}}|{{.HostConfig.PidsLimit}}'
+readonly CONTAINERS_FORMAT='{{.Name}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.SecurityOpt}}|{{.Config.User}}|{{range .Mounts}}{{.Source}}>{{.Destination}}>{{.RW}} {{end}}|{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}:{{.HostPort}}/{{$p}} {{end}}{{end}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.UsernsMode}}|{{.HostConfig.CgroupnsMode}}|{{range .HostConfig.Devices}}{{.PathOnHost}} {{end}}|{{.HostConfig.Memory}}|{{.HostConfig.PidsLimit}}|{{index .Config.Labels "com.github.containers.toolbox"}}{{index .Config.Labels "manager"}}'
+# podman llama CgroupMode a lo que Docker llama CgroupnsMode (y no tiene el
+# campo de Docker: con el formato de Docker, inspect falla entero)
+readonly CONTAINERS_FORMAT_PODMAN=${CONTAINERS_FORMAT//CgroupnsMode/CgroupMode}
 
 # Capacidades con las que se sale del contenedor o se controla la red del host
 readonly CONTAINERS_RISKY_CAPS='ALL|SYS_ADMIN|SYS_MODULE|SYS_PTRACE|SYS_RAWIO|SYS_BOOT|NET_ADMIN|DAC_READ_SEARCH|BPF'
@@ -130,12 +133,20 @@ containers_check_namespaces() {
 # ROOTLESS=1 para podman raiz-menos: alli --privileged no llega a root del equipo
 containers_check() {
   local daemon_nnp=${1:-0} rootless=${2:-0}
-  local name priv net pid caps secopt user mounts ports ipc uts userns cgroupns devices memory pids
-  local port total=0 flagged=0 as_root=0 nnp=0 bad
+  local name priv net pid caps secopt user mounts ports ipc uts userns cgroupns devices memory pids tool
+  local port total=0 flagged=0 as_root=0 nnp=0 bad tools=0
   local -a port_list=() unlimited=()
-  while IFS='|' read -r name priv net pid caps secopt user mounts ports ipc uts userns cgroupns devices memory pids; do
+  while IFS='|' read -r name priv net pid caps secopt user mounts ports ipc uts userns cgroupns devices memory pids tool; do
     [[ -n "$name" ]] || continue
     name=${name#/}
+    # toolbox y distrobox comparten a proposito la red, los PID, /dev, / (en
+    # /run/host) y tu $HOME con el equipo: es su funcion, no un descuido. Un
+    # aviso por cada permiso solo seria ruido; se dice una vez lo que implica.
+    if [[ "$tool" == true || "$tool" == distrobox ]]; then
+      tools=$((tools + 1))
+      report_info "$name es un contenedor de ${tool/true/toolbox}: comparte con el equipo tu \$HOME, la red, los procesos, /dev y / (en /run/host). Es un entorno de trabajo, no un aislamiento: lo que corras dentro llega a todo lo tuyo"
+      continue
+    fi
     total=$((total + 1))
     bad=0
     if [[ "$priv" == true ]]; then
@@ -190,7 +201,7 @@ containers_check() {
     flagged=$((flagged + bad))
   done
   if ((total == 0)); then
-    report_info "ningun contenedor en marcha"
+    ((tools)) || report_info "ningun contenedor en marcha"
     return 0
   fi
   ((flagged)) || report_pass "$total contenedores en marcha sin privilegios, montajes ni puertos peligrosos"
@@ -246,7 +257,7 @@ containers_audit_podman() {
     report_info "podman raiz-menos: se auditan los contenedores de $(id -un); los de otros usuarios no se ven desde aqui"
   fi
   # shellcheck disable=SC2086  # una lista de ids, uno por argumento
-  if ! out=$(containers_run "$FEDSEC_PODMAN" inspect --format "$CONTAINERS_FORMAT" $ids 2>&1); then
+  if ! out=$(containers_run "$FEDSEC_PODMAN" inspect --format "$CONTAINERS_FORMAT_PODMAN" $ids 2>&1); then
     report_skip "podman inspect no acepta el formato de Docker (${out:-sin salida}): revisa los contenedores con podman ps --format json"
     return 0
   fi

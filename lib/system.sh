@@ -103,17 +103,21 @@ system_wanted_mount_opts() {
 # usage: system_mount_hint MOUNTPOINT "nodev nosuid..." -> que hacer para que un
 # montaje tenga esas opciones: si /etc/fstab ya las lleva, solo falta volver a
 # montar (el fichero se edito y aun no se ha aplicado)
+# Vale igual en la variante de imagen: systemd monta /etc/fstab en las dos (en
+# Kinoite/Silverblue /var y /home salen de ahi). MOUNTPOINT es el nombre de la
+# linea de fstab; REAL, donde queda montado si es otro (/home -> /var/home).
 system_mount_hint() {
-  local opts
-  if platform_is_atomic; then
-    printf "en la variante de imagen los montajes no salen de /etc/fstab: crea un drop-in de la unidad (por ejemplo /etc/systemd/system/tmp.mount.d/override.conf) o una linea propia en /etc/fstab, y aplica con 'mount -o remount %s'\n" "$1"
-    return 0
-  fi
-  opts=$(fstab_entries | awk -v m="$1" '$2 == m { o = $4 } END { print o }')
+  local opts real=${3:-$1} line
+  line=$(fstab_entries | awk -v m="$1" '$2 == m { l = $0 } END { print l }')
+  opts=$(awk '{ print $4 }' <<<"$line")
   if [[ -n "$opts" && -z $(fstab_missing_opts "$opts" "$2") ]]; then
-    printf "/etc/fstab ya las tiene, pero el montaje actual no: aplica con 'mount -o remount %s' o reinicia\n" "$1"
+    printf "/etc/fstab ya las tiene, pero el montaje actual no: aplica con 'mount -o remount %s' o reinicia\n" "$real"
+  elif [[ -n "$line" ]]; then
+    printf "anade %s a las opciones de su linea de /etc/fstab y aplica con 'mount -o remount %s'\n" "${2// /,}" "$real"
+  elif [[ "$1" == /dev/shm ]]; then
+    printf "anade a /etc/fstab 'tmpfs /dev/shm tmpfs %s 0 0' y aplica con 'mount -o remount /dev/shm'\n" "${2// /,}"
   else
-    printf 'anadelas a su linea de /etc/fstab\n'
+    printf 'anade una linea para %s en /etc/fstab con %s\n' "$1" "${2// /,}"
   fi
 }
 
@@ -184,21 +188,28 @@ system_audit_mounts_atomic() {
     report_info "/etc es un overlay sobre el despliegue: los cambios sobreviven a las actualizaciones, los de /usr no"
   fi
   if [[ -n "$(system_mount_type /sysroot)" ]]; then
-    report_info "/sysroot: los despliegues y el /var real (los montajes de /var salen de ahi, no de /etc/fstab)"
+    report_info "/sysroot: la raiz fisica con los despliegues de ostree; / es el despliegue en marcha"
   fi
 }
 
 # usage: system_audit_mounts_extra -> /home sin dispositivos ni SUID, y /proc
 # sin los procesos de otros usuarios
 system_audit_mounts_extra() {
-  local opts
-  opts=$(system_mount_opts /home)
+  local opts home=/home label=/home link
+  # en la variante de imagen /home es un enlace a var/home y el montaje (la
+  # linea /home de fstab incluida) queda en /var/home
+  link=$(readlink -- "$(sysroot_path /home)" 2>/dev/null) || link=''
+  if [[ -n "$link" ]]; then
+    home=/${link#/}
+    label="/home ($home)"
+  fi
+  opts=$(system_mount_opts "$home")
   if [[ -z "$opts" ]]; then
-    report_info "/home no es un montaje propio: no se le puede poner nodev,nosuid"
+    report_info "$label no es un montaje propio: no se le puede poner nodev,nosuid"
   elif [[ ",$opts," == *,nodev,* && ",$opts," == *,nosuid,* ]]; then
-    report_pass "/home montado con nodev,nosuid"
+    report_pass "$label montado con nodev,nosuid"
   else
-    report_warn "/home sin nodev,nosuid (un binario SUID en tu home no debe poder dar root): $(system_mount_hint /home "nodev nosuid")"
+    report_warn "$label sin nodev,nosuid (un binario SUID en tu home no debe poder dar root): $(system_mount_hint /home "nodev nosuid" "$home")"
   fi
   opts=$(system_mount_opts /proc)
   if [[ ",$opts," == *,hidepid=2,* || ",$opts," == *,hidepid=invisible,* ]]; then
@@ -283,17 +294,26 @@ system_audit_permissions() {
 
 # usage: system_audit_boot_files -> el kernel, su config y System.map legibles
 # por cualquiera: System.map da las direcciones de los simbolos del kernel (con
-# KASLR solo falta filtrar la base) y la config dice que defensas no tiene
+# KASLR solo falta filtrar la base) y la config dice que defensas no tiene.
+# El paquete kernel-core deja System.map y config tambien en /usr/lib/modules,
+# legibles por todos (en la variante de imagen, ademas, de solo lectura): si
+# estan ahi, cerrar las copias de /boot no sirve y no se da un PASS.
 system_audit_boot_files() {
-  local found
-  [[ -d "$(sysroot_path /boot)" ]] || return 0
-  found=$(find "$(sysroot_path /boot)" -maxdepth 1 -type f \( -name 'System.map*' -o -name 'vmlinuz*' -o -name 'config*' \) -perm -0004 2>/dev/null |
-    sed "s|^$FEDSEC_SYSROOT||" | sort | paste -sd' ' -) || true
-  if [[ -n "$found" ]]; then
-    report_info "kernel legible por cualquier usuario: $found. chmod 600 /boot/System.map* /boot/vmlinuz* /boot/config* (repitelo al actualizar el kernel)"
-  else
-    report_pass "System.map, vmlinuz y config de /boot solo legibles por root"
+  local found="" mods=""
+  if [[ -d "$(sysroot_path /boot)" ]]; then
+    found=$(find "$(sysroot_path /boot)" -maxdepth 3 -type f \( -name 'System.map*' -o -name 'vmlinuz*' -o -name 'config*' \) -perm -0004 2>/dev/null |
+      sed "s|^$FEDSEC_SYSROOT||" | sort | paste -sd' ' -) || true
   fi
+  mods=$(find "$(sysroot_path /usr/lib/modules)" -mindepth 2 -maxdepth 2 -type f \( -name System.map -o -name config \) -perm -0004 2>/dev/null |
+    sed "s|^$FEDSEC_SYSROOT||" | sort | paste -sd' ' -) || true
+  if [[ -n "$mods" ]]; then
+    report_info "System.map y config del kernel legibles por cualquier usuario en /usr/lib/modules (asi los instala kernel-core$(platform_is_atomic && printf '; en la imagen son de solo lectura')): un chmod en /boot no lo cierra. Las direcciones reales las protegen KASLR y kernel.kptr_restrict = 2"
+  elif [[ -n "$found" ]]; then
+    report_info "kernel legible por cualquier usuario: $found. chmod 600 /boot/System.map* /boot/vmlinuz* /boot/config* (repitelo al actualizar el kernel)"
+  elif [[ -d "$(sysroot_path /boot)" ]]; then
+    report_pass "System.map, vmlinuz y config del kernel solo legibles por root"
+  fi
+  return 0
 }
 
 # usage: system_kernel_modules KREL -> "builtin|module <nombre>" con - pasado a _

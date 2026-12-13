@@ -264,6 +264,7 @@ packages_audit_drift() {
     report_skip "deriva de ficheros: rpm no esta instalado"
     return 0
   fi
+  report_info "comprobando la deriva de ficheros con rpm -Va: verifica el hash de cada fichero instalado y puede tardar varios minutos"
   out=$(rpm -Va 2>/dev/null | rpm_drift_filter) || out=''
   count=$(grep -c . <<<"$out") || count=0
   if ((count == 0)); then
@@ -355,10 +356,46 @@ packages_audit_atomic() {
   report_info "auditd, AIDE o USBGuard en una imagen van en el sistema, no en un toolbox (un contenedor no protege al anfitrion): rpm-ostree install PAQUETE abre un despliegue nuevo, o una imagen propia con bootc. fedsec no lo ejecuta"
 }
 
+# usage: ostree_config_drift < salida de "ostree admin config-diff" -> los
+# ficheros de /etc cambiados (M) o creados (A) respecto a la imagen, menos lo
+# que pone fedsec; los borrados (D) tambien cuentan
+ostree_config_drift() {
+  awk 'NF >= 2 && $1 ~ /^[MAD]$/ { print $1, "/etc/" $2 }' |
+    grep -Ev "$DNF_DRIFT_IGNORE" || true
+}
+
+# usage: packages_audit_drift_atomic -> en una imagen, /usr es composefs de
+# solo lectura y ostree verifica su contenido: rpm -Va (minutos) no aporta.
+# La deriva posible esta en /etc, que "ostree admin config-diff" compara con
+# la /etc de la imagen al instante (exige root).
+packages_audit_drift_atomic() {
+  local out count
+  report_info "/usr es de solo lectura y ostree verifica su contenido: no hace falta rpm -Va; la deriva posible esta en /etc"
+  if ! is_live_system; then
+    report_skip "deriva de /etc (ostree admin config-diff): solo se puede comprobar en el sistema en marcha"
+    return 0
+  fi
+  if ! is_root; then
+    report_skip "deriva de /etc: ostree admin config-diff exige root"
+    return 0
+  fi
+  out=$(ostree admin config-diff 2>/dev/null | ostree_config_drift) || out=''
+  count=$(grep -c . <<<"$out") || count=0
+  if ((count == 0)); then
+    report_pass "/etc coincide con la de la imagen (ostree admin config-diff)"
+    return 0
+  fi
+  report_info "ficheros de /etc distintos de la imagen (ostree admin config-diff): $count. Casi todos son configuracion local normal (usuarios, red, hostname); revisa los que no reconozcas"
+  head -n "$DNF_DRIFT_SHOW" <<<"$out" | indent_lines
+  ((count <= DNF_DRIFT_SHOW)) || report_detail 'y %d mas (ostree admin config-diff)' "$((count - DNF_DRIFT_SHOW))"
+}
+
 packages_audit() {
   section "Paquetes y actualizaciones"
   if platform_is_atomic; then
     packages_audit_atomic
+    packages_audit_drift_atomic
+    return 0
   else
     packages_audit_repos
     packages_audit_keys

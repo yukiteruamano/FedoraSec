@@ -94,3 +94,22 @@ test_ssh_lockout_guard() {
   (export FEDSEC_SYSROOT=$root INSTALL_FORCE=0; ssh_lockout_guard) >/dev/null 2>&1 || rc=$?
   assert_eq "ssh: con una clave autorizada se instala" 0 "$rc"
 }
+
+# sshd parado y sin habilitar (lo normal en un escritorio): lo que falta es
+# una nota para cuando se active, no once WARN
+test_ssh_audit_sshd_sin_usar() {
+  local root="$WORK/ssh-idle" out
+  fake_sshd "$root"
+  rm -f "$root/etc/ssh/sshd_config.d/50-fedsec.conf"
+  out=$(FEDSEC_SYSROOT=$root ssh_audit "$PROJECT/configs/sshd-hardening.conf")
+  assert_contains "ssh: sshd sin usar => lo dice" "sshd no arranca con el sistema" "$out"
+  assert_eq "ssh: sshd sin usar => sin WARN" 0 "$(grep -c WARN <<<"$out" || true)"
+  assert_contains "ssh: sshd sin usar => una nota con lo que falta" \
+    "si activas sshd, antes fija: permitrootlogin no" "$out"
+
+  mkdir -p "$root/etc/systemd/system/multi-user.target.wants"
+  ln -s /usr/lib/systemd/system/sshd.service "$root/etc/systemd/system/multi-user.target.wants/sshd.service"
+  out=$(FEDSEC_SYSROOT=$root ssh_audit "$PROJECT/configs/sshd-hardening.conf")
+  assert_contains "ssh: sshd habilitado => WARN por opcion" "[WARN] permitrootlogin = yes (recomendado no)" "$out"
+  assert_contains "ssh: sshd habilitado sin drop-in => WARN" "[WARN] sin drop-in de hardening" "$out"
+}

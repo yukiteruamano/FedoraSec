@@ -20,6 +20,56 @@ SYSCTL_PER_IFACE_KEYS=(
   ipv6:accept_redirects
 )
 
+# Como se compara el valor del kernel con el del fichero. Sin entrada: igual.
+#   min   numero: vale el pedido o uno mayor (mas alto = mas estricto)
+#   max   numero: vale el pedido o uno menor (0 = desactivado, tambien vale)
+#   limit numero: como max, pero 0 es "sin limite" y no vale
+#   mask  mascara de bits: vale si no activa nada fuera de lo pedido
+#   tune  ajuste de rendimiento, no de seguridad: si difiere es INFO
+declare -A SYSCTL_MODE=(
+  [kernel.dmesg_restrict]=min
+  [kernel.kptr_restrict]=min
+  [kernel.unprivileged_bpf_disabled]=min
+  [net.core.bpf_jit_harden]=min
+  [kernel.kexec_load_disabled]=min
+  [kernel.io_uring_disabled]=min
+  [kernel.perf_event_paranoid]=min
+  [kernel.yama.ptrace_scope]=min
+  [kernel.randomize_va_space]=min
+  [vm.mmap_rnd_bits]=min
+  [vm.mmap_rnd_compat_bits]=min
+  [vm.mmap_min_addr]=min
+  [fs.protected_hardlinks]=min
+  [fs.protected_fifos]=min
+  [fs.protected_regular]=min
+  [fs.protected_symlinks]=min
+  [user.max_user_namespaces]=max
+  [kernel.oops_limit]=limit
+  [kernel.warn_limit]=limit
+  [kernel.sysrq]=mask
+  [vm.dirty_background_bytes]=tune
+  [vm.dirty_bytes]=tune
+  [fs.inotify.max_queued_events]=tune
+  [fs.inotify.max_user_instances]=tune
+  [fs.inotify.max_user_watches]=tune
+)
+
+# usage: sysctl_value_ok KEY ACTUAL PEDIDO -> 0 si el valor del kernel es el
+# pedido o uno igual de estricto (sysrq=16 cumple con 176; ptrace_scope=2
+# cumple con 1)
+sysctl_value_ok() {
+  local key=$1 have=$2 want=$3
+  [[ "$have" == "$want" ]] && return 0
+  [[ "$have" =~ ^[0-9]+$ && "$want" =~ ^[0-9]+$ ]] || return 1
+  case "${SYSCTL_MODE[$key]:-}" in
+    min) ((have >= want)) ;;
+    max) ((have <= want)) ;;
+    limit) ((have > 0 && have <= want)) ;;
+    mask) (((have & ~want) == 0)) ;;
+    *) return 1 ;;
+  esac
+}
+
 # usage: sysctl_parse_conf FILE
 # Imprime "<optional 0|1> <clave.con.puntos> <valor normalizado>" por entrada.
 sysctl_parse_conf() {
@@ -79,6 +129,10 @@ sysctl_audit_file() {
     have=$(sysctl_read_value "$path")
     if [[ "$have" == "$want" ]]; then
       report_pass "$key = $want"
+    elif sysctl_value_ok "$key" "$have" "$want"; then
+      report_pass "$key = $have (el fichero pide $want; este es igual de estricto o mas)"
+    elif [[ "${SYSCTL_MODE[$key]:-}" == tune ]]; then
+      report_info "$key = $have (el fichero pide $want; ajuste de rendimiento, no de seguridad)"
     else
       report_fail "$key = $have (esperado $want)"
     fi
@@ -212,7 +266,7 @@ sysctl_live_mismatches() {
     fi
     [[ -r "$path" ]] || continue
     have=$(sysctl_read_value "$path")
-    [[ "$have" == "$want" ]] || printf '%s = %s (esperado %s)\n' "$key" "$have" "$want"
+    sysctl_value_ok "$key" "$have" "$want" || printf '%s = %s (esperado %s)\n' "$key" "$have" "$want"
   done < <(sysctl_parse_conf "$1")
 }
 

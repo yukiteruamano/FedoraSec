@@ -58,10 +58,7 @@ test_system_mounts_atomic_has_no_false_positives() {
   assert_contains "montajes atomicos: /usr en solo lectura => PASS" \
     "[PASS] /usr en solo lectura (despliegue ostree)" "$out"
   assert_contains "montajes atomicos: /etc es un overlay" "/etc es un overlay sobre el despliegue" "$out"
-  assert_contains "montajes atomicos: /sysroot" "/sysroot: los despliegues y el /var real" "$out"
-  # Lo que no debe pasar: pedir editar /etc/fstab (en la atomica no manda)
-  assert_eq "montajes atomicos: no se manda editar /etc/fstab" 0 \
-    "$(grep -c 'anadelas a su linea de /etc/fstab' <<<"$out" || true)"
+  assert_contains "montajes atomicos: /sysroot" "/sysroot: la raiz fisica con los despliegues de ostree" "$out"
   assert_eq "montajes atomicos: /tmp sin noexec (politica del proyecto) no avisa de nodev/nosuid" 0 \
     "$(grep -c '/tmp sin' <<<"$out" || true)"
 }
@@ -72,10 +69,14 @@ test_system_mount_hint_says_fstab_when_traditional() {
   printf '/dev/sda4 /home ext4 defaults 1 2\n' >"$root/etc/fstab"
   system_fake_mounts "$root/proc" 0
   out=$(FEDSEC_SYSROOT="$root" FEDSEC_PROC="$root/proc" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
-  assert_contains "montajes: en Fedora normal el arreglo es /etc/fstab" "anadelas a su linea de /etc/fstab" "$out"
+  assert_contains "montajes: en Fedora normal el arreglo es /etc/fstab" "anade nodev,nosuid a las opciones de su linea de /etc/fstab" "$out"
+  # en la atomica /etc/fstab tambien manda (Kinoite monta /var y /home desde ahi)
   out=$(FEDSEC_SYSROOT="$root" FEDSEC_PROC="$root/proc" FEDSEC_RUNTIME_GIVEN=1 \
-    FEDSEC_VARIANT=fedora-atomic system_mount_hint /tmp "nodev nosuid")
-  assert_contains "montajes: en atomica el arreglo es un drop-in de systemd" "drop-in de la unidad" "$out"
+    FEDSEC_VARIANT=fedora-atomic system_mount_hint /home "nodev nosuid")
+  assert_contains "montajes: en atomica el arreglo tambien es /etc/fstab" "su linea de /etc/fstab" "$out"
+  out=$(FEDSEC_SYSROOT="$root" FEDSEC_PROC="$root/proc" FEDSEC_RUNTIME_GIVEN=1 \
+    system_mount_hint /dev/shm "nodev nosuid noexec")
+  assert_contains "montajes: /dev/shm sin linea => la linea exacta" "'tmpfs /dev/shm tmpfs nodev,nosuid,noexec 0 0'" "$out"
 }
 
 test_system_grub_user_cfg_mode() {

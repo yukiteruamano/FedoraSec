@@ -330,11 +330,25 @@ desktop_flatpak_apps() {
   done
 }
 
+# usage: desktop_join ELEMENTO... -> los elementos separados por ", "
+desktop_join() {
+  local out=$1
+  shift
+  while (($#)); do
+    out+=", $1"
+    shift
+  done
+  printf '%s' "$out"
+}
+
 # usage: desktop_audit_flatpak -> apps de Flatpak que ven todo el disco, tu
-# directorio personal (claves SSH, tokens) o todos los dispositivos
+# directorio personal (claves SSH, tokens) o todos los dispositivos. Una linea
+# por permiso con todas las apps: con 30 apps instaladas, un aviso por app y
+# permiso tapa el resto del informe. Una app del sistema solo se repite "para
+# USUARIO" si el override de ese usuario le da algo que el sistema no.
 desktop_audit_flatpak() {
-  local scope id meta overrides file fs devs socks flag total=0 bad=0
-  local -a files=() x11=()
+  local scope id meta overrides file fs devs socks label total=0
+  local -a files=() x11=() host=() home=() alldev=()
   while IFS=$'\t' read -r scope id meta overrides; do
     files=("$meta")
     while IFS= read -r file; do
@@ -344,27 +358,33 @@ desktop_audit_flatpak() {
     devs=" $(desktop_flatpak_tokens devices "${files[@]}" | paste -sd' ' -) "
     socks=" $(desktop_flatpak_tokens sockets "${files[@]}" | paste -sd' ' -) "
     if [[ "$socks" == *" x11 "* && " ${x11[*]} " != *" $id "* ]]; then x11+=("$id"); fi
-    # Los navegadores se auditan en flatpak_audit_overrides: ahi el mismo
-    # permiso es un FAIL y no un aviso, para no decirlo dos veces
+    # Los navegadores se auditan en flatpak_audit_overrides
     if [[ "$FLATPAK_BROWSERS" == *" $id "* ]]; then continue; fi
-    # "sistema, para USUARIO" es la misma app con los overrides de ese usuario
-    [[ "$scope" == "sistema, para "* ]] || total=$((total + 1))
-    flag=--system
-    [[ "$scope" == sistema ]] || flag=--user
+    case "$scope" in
+      sistema) label=$id; total=$((total + 1)) ;;
+      "sistema, para "*) label="$id (override de ${scope#sistema, para })" ;;
+      *) label="$id (de $scope, --user)"; total=$((total + 1)) ;;
+    esac
     if [[ "$fs" == *" host "* ]]; then
-      report_warn "Flatpak $id ($scope) ve todo el disco (filesystems=host): flatpak override $flag --nofilesystem=host $id"
-      bad=1
+      [[ " ${host[*]} " == *" $id "* ]] || host+=("$label")
     elif [[ "$fs" == *" home "* ]]; then
-      report_warn "Flatpak $id ($scope) ve todo tu directorio personal, claves SSH y tokens incluidos (filesystems=home): flatpak override $flag --nofilesystem=home $id"
-      bad=1
+      [[ " ${home[*]} " == *" $id "* ]] || home+=("$label")
     fi
     if [[ "$devs" == *" all "* ]]; then
-      report_warn "Flatpak $id ($scope) tiene acceso a todos los dispositivos (webcam, USB, discos): flatpak override $flag --nodevice=all $id"
-      bad=1
+      [[ " ${alldev[*]} " == *" $id "* ]] || alldev+=("$label")
     fi
   done < <(desktop_flatpak_apps)
-  if ((total)); then
-    ((bad)) || report_pass "$total apps de Flatpak sin acceso a todo el disco, al directorio personal ni a todos los dispositivos"
+  if ((${#host[@]})); then
+    report_warn "apps de Flatpak que ven todo el disco (filesystems=host): $(desktop_join "${host[@]}"). Quitaselo a las que no lo necesiten: flatpak override --system --nofilesystem=host APP (--user en las de usuario y en los overrides de usuario)"
+  fi
+  if ((${#home[@]})); then
+    report_warn "apps de Flatpak que ven todo tu directorio personal, claves SSH y tokens incluidos (filesystems=home): $(desktop_join "${home[@]}"). flatpak override --system --nofilesystem=home APP, y dale solo la carpeta que use (--filesystem=xdg-documents)"
+  fi
+  if ((${#alldev[@]})); then
+    report_warn "apps de Flatpak con todos los dispositivos (devices=all: webcam, USB, discos, teclado): $(desktop_join "${alldev[@]}"). Las de juegos, video, escaner o camara suelen necesitarlo; en el resto: flatpak override --system --nodevice=all APP"
+  fi
+  if ((total && ${#host[@]} + ${#home[@]} + ${#alldev[@]} == 0)); then
+    report_pass "$total apps de Flatpak sin acceso a todo el disco, al directorio personal ni a todos los dispositivos"
   fi
   if ((${#x11[@]})); then
     report_info "apps de Flatpak con acceso a X11 (en una sesion X11 ven el teclado y la pantalla de las demas): ${x11[*]}"

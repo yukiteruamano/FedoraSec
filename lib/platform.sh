@@ -32,6 +32,49 @@ platform_name() {
   printf '%s %s%s' "${name:-Fedora}" "${version:-?}" "${variant:+ ($variant)}"
 }
 
+# usage: platform_container -> nombre del contenedor en el que corre fedsec
+# (toolbox, podman, docker...) o vacio si corre en el anfitrion. Dentro de uno,
+# /proc, /etc y los servicios son los del contenedor: la auditoria no vale.
+platform_container() {
+  is_live_system || return 0
+  if [[ -e /run/.toolboxenv ]]; then
+    printf 'toolbox\n'
+  elif [[ -e /run/.containerenv ]]; then
+    printf 'podman\n'
+  elif [[ -e /.dockerenv ]]; then
+    printf 'docker\n'
+  fi
+  return 0
+}
+
+# usage: platform_describe -> que sistema se ha detectado, para la cabecera:
+# "Fedora Linux 45 (Kinoite), variante de imagen: remoto ostree
+# fedora:fedora/45/x86_64/kinoite (rpm-ostree)"
+platform_describe() {
+  local id kind json ref origin
+  id=$(shell_conf_get "$(sysroot_path /etc/os-release)" ID 2>/dev/null) || id=''
+  if platform_is_atomic; then
+    kind='variante de imagen'
+    if is_live_system && command -v rpm-ostree >/dev/null 2>&1; then
+      json=$(rpm-ostree status --json 2>/dev/null) || json=''
+      ref=$(ostree_container_ref <<<"$json")
+      origin=$(sed -nE 's/^[[:space:]]*"origin"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' <<<"$json" | head -n1)
+      if [[ -n "$ref" ]]; then
+        kind+=": imagen OCI $ref (bootc/rpm-ostree)"
+      else
+        kind+=": remoto ostree${origin:+ $origin} (rpm-ostree)"
+      fi
+    else
+      kind+=' (ostree)'
+    fi
+  else
+    kind='tradicional (dnf5)'
+  fi
+  printf '%s, %s' "$(platform_name)" "$kind"
+  [[ -z "$id" || "$id" == fedora ]] || printf ' [OJO: ID=%s, no es Fedora: los resultados pueden no valer]' "$id"
+  printf '\n'
+}
+
 # --- systemd ----------------------------------------------------------------
 
 # usage: svc_unit_file UNIT -> ruta de la unidad si existe (vacio si no)

@@ -223,3 +223,16 @@ test_logging_systemd_units_are_valid() {
   assert_contains "systemd: el servicio corre como root" "User=root" "$(cat "${files[0]}")"
   assert_contains "systemd: el informe no queda legible por todos" "UMask=0077" "$(cat "${files[0]}")"
 }
+
+# Fedora pasa los volcados a systemd-coredump: lo que manda es su Storage=
+test_logging_systemd_coredump_storage() {
+  local root="$WORK/coredump" out
+  mkdir -p "$root/proc/sys/kernel" "$root/etc/systemd/coredump.conf.d" "$root/etc/security"
+  printf '|/usr/lib/systemd/systemd-coredump %%P %%u %%g %%s %%t %%c %%h\n' >"$root/proc/sys/kernel/core_pattern"
+  out=$(FEDSEC_SYSROOT=$root FEDSEC_PROC_SYS="$root/proc/sys" FEDSEC_PROC="$root/proc" FEDSEC_RUNTIME_GIVEN=1 logging_audit_cores)
+  assert_contains "coredump: de serie los guarda en disco => INFO" \
+    "systemd-coredump guarda los volcados en /var/lib/systemd/coredump (Storage=external" "$out"
+  printf '[Coredump]\nStorage=none\n' >"$root/etc/systemd/coredump.conf.d/50-local.conf"
+  out=$(FEDSEC_SYSROOT=$root FEDSEC_PROC_SYS="$root/proc/sys" FEDSEC_PROC="$root/proc" FEDSEC_RUNTIME_GIVEN=1 logging_audit_cores)
+  assert_contains "coredump: Storage=none => PASS" "[PASS] systemd-coredump no guarda volcados" "$out"
+}

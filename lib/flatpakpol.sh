@@ -12,8 +12,9 @@
 #
 # Overrides de una app (lo que ve de mas): los del sistema en
 # /var/lib/flatpak/overrides (ID o global) y los de cada usuario en
-# ~/.local/share/flatpak/overrides. Un navegador con filesystems=host o con
-# devices=all es un FAIL: un sitio web llega a todos tus ficheros.
+# ~/.local/share/flatpak/overrides. Un navegador con filesystems=host es un
+# FAIL (un sitio web llega a todos tus ficheros); con devices=all, un WARN:
+# Chrome y Brave lo traen de serie para las llaves FIDO2 y la webcam.
 #
 # Depende de secrets_users (lib/secrets.sh), desktop_flatpak_apps,
 # desktop_flatpak_tokens, desktop_firefox_missing_policies y
@@ -30,7 +31,7 @@ readonly FLATPAK_HOST_ETC_BROWSERS=(
   "com.brave.Browser|Brave|/etc/brave/policies/managed"
 )
 # Navegadores de Flatpak (ids de Flathub, los mismos de tools/chromium-ciphers.sh):
-# un override que les abra el disco entero o todos los dispositivos es un FAIL
+# un override que les abra el disco entero es un FAIL
 readonly FLATPAK_BROWSERS=" org.mozilla.firefox org.chromium.Chromium com.google.Chrome com.brave.Browser "
 
 # usage: flatpak_app_branches ID -> "arch rama" de cada instalacion de la app
@@ -154,9 +155,9 @@ flatpak_audit_chromium() {
 # usage: flatpak_audit_overrides -> navegadores de Flatpak con todo el disco
 # (filesystems=host) o todos los dispositivos (devices=all): un sitio web que
 # corre dentro llega a tus claves y a tu camara. Para el resto de apps eso es
-# un WARN (desktop_audit_flatpak); en un navegador, un FAIL.
+# un WARN (desktop_audit_flatpak); en un navegador, todo el disco es un FAIL.
 flatpak_audit_overrides() {
-  local scope id meta overrides file fs devs flag total=0 bad=0
+  local scope id meta overrides file fs devs flag total=0 bad=0 seen=' '
   local -a files=()
   while IFS=$'\t' read -r scope id meta overrides; do
     [[ "$FLATPAK_BROWSERS" == *" $id "* ]] || continue
@@ -168,7 +169,18 @@ flatpak_audit_overrides() {
     devs=" $(desktop_flatpak_tokens devices "${files[@]}" | paste -sd' ' -) "
     flag=--system
     [[ "$scope" == sistema ]] || flag=--user
-    total=$((total + 1))
+    [[ "$scope" == "sistema, para "* ]] || total=$((total + 1))
+    # el override de un usuario sobre la app del sistema: solo cuenta lo que
+    # anada (lo que ya tiene el sistema se dijo, y se quita, con --system)
+    if [[ "$scope" == "sistema, para "* ]]; then
+      [[ "$seen" == *" $id:host "* ]] && fs=${fs// host / }
+      [[ "$seen" == *" $id:home "* ]] && fs=${fs// home / }
+      [[ "$seen" == *" $id:all "* ]] && devs=${devs// all / }
+    elif [[ "$scope" == sistema ]]; then
+      [[ "$fs" != *" host "* ]] || seen+="$id:host "
+      [[ "$fs" != *" home "* ]] || seen+="$id:home "
+      [[ "$devs" != *" all "* ]] || seen+="$id:all "
+    fi
     if [[ "$fs" == *" host "* ]]; then
       report_fail "el navegador $id de Flatpak ($scope) ve todo el disco (filesystems=host): cualquier pagina puede leer tus claves y tus ficheros. Quitalo: flatpak override $flag --nofilesystem=host $id"
       bad=1
@@ -179,7 +191,10 @@ flatpak_audit_overrides() {
       bad=1
     fi
     if [[ "$devs" == *" all "* ]]; then
-      report_fail "el navegador $id de Flatpak ($scope) tiene acceso a todos los dispositivos (camara, microfono, USB) sin pedirlo: flatpak override $flag --nodevice=all $id"
+      # Chrome y Brave lo traen en su propio manifiesto: sin el no funcionan
+      # las llaves FIDO2/U2F ni la webcam (Flatpak aun no tiene portal para
+      # ellas). Es un compromiso a decidir, no un fallo de configuracion.
+      report_warn "el navegador $id de Flatpak ($scope) tiene todos los dispositivos (devices=all): una pagina que escape del sandbox del navegador llega a la webcam, el USB y los discos. Lo trae el propio paquete porque sin el no van las llaves FIDO2 ni la webcam; si no las usas: flatpak override $flag --nodevice=all $id"
       bad=1
     fi
   done < <(desktop_flatpak_apps)

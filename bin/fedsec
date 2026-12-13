@@ -139,10 +139,16 @@ EOF
 
 # usage: audit_header -> que se audita, cuando y con que permisos
 audit_header() {
+  local container
   printf '%sfedsec audit%s  %s  %s\n' "$C_BOLD" "$C_RESET" "$(hostname 2>/dev/null || echo '?')" "$(date '+%Y-%m-%d %H:%M')"
   if is_live_system; then
     printf '  sistema en marcha, kernel %s\n' "$(kernel_release)"
+    printf '  %s\n' "$(platform_describe)"
+    container=$(platform_container)
+    [[ -z "$container" ]] ||
+      printf '  %sOJO: fedsec corre dentro de un contenedor (%s): audita el contenedor, no el anfitrion. Lanzalo en el sistema%s\n' "$C_BOLD" "$container" "$C_RESET"
   else
+    printf '  %s\n' "$(platform_describe)"
     printf '  raiz %s (--root): solo ficheros; lo que depende del kernel en marcha se omite\n' "$FEDSEC_SYSROOT"
   fi
   if is_root; then

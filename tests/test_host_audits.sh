@@ -178,7 +178,7 @@ test_mounts_home_and_proc() {
   mkdir -p "$root"
   printf '%s\n' 'tmpfs /tmp tmpfs rw,nosuid,nodev 0 0' 'proc /proc proc rw,relatime 0 0' \
     '/dev/sda3 /home ext4 rw,relatime 0 0' >"$root/mounts"
-  out=$(FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
+  out=$(FEDSEC_SYSROOT="$root" FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
   assert_contains "montajes: /home sin nodev,nosuid => WARN" "[WARN] /home sin nodev,nosuid" "$out"
   assert_contains "montajes: /proc sin hidepid => INFO" "[INFO] /proc sin hidepid" "$out"
   assert_eq "montajes: hidepid no se recomienda en fstab (rompe polkit/logind)" 0 \
@@ -187,9 +187,21 @@ test_mounts_home_and_proc() {
   assert_eq "montajes: nunca se aconseja tmpfs para /var/tmp" 0 \
     "$(grep -c '/var/tmp no es un montaje propio (usa tmpfs' <<<"$out" || true)"
   printf '%s\n' 'proc /proc proc rw,hidepid=2,gid=10 0 0' '/dev/sda3 /home ext4 rw,nosuid,nodev 0 0' >"$root/mounts"
-  out=$(FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
+  out=$(FEDSEC_SYSROOT="$root" FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
   assert_contains "montajes: /home correcto => PASS" "[PASS] /home montado con nodev,nosuid" "$out"
   assert_contains "montajes: hidepid => PASS" "[PASS] /proc con hidepid" "$out"
+
+  # variante de imagen: /home -> var/home, y el montaje queda en /var/home
+  ln -s var/home "$root/home"
+  printf '%s\n' '/dev/mapper/luks-x /var/home btrfs rw,relatime,subvol=/home 0 0' >"$root/mounts"
+  printf 'UUID=x /home btrfs subvol=home,compress=zstd:1 0 0\n' >"$root/fstab-src"
+  mkdir -p "$root/etc" && cp "$root/fstab-src" "$root/etc/fstab"
+  out=$(FEDSEC_SYSROOT="$root" FEDSEC_PROC="$root" FEDSEC_RUNTIME_GIVEN=1 system_audit_mounts)
+  assert_contains "montajes: /home enlace => mira /var/home" \
+    "[WARN] /home (/var/home) sin nodev,nosuid" "$out"
+  assert_contains "montajes: el arreglo es la linea /home de fstab" \
+    "anade nodev,nosuid a las opciones de su linea de /etc/fstab y aplica con 'mount -o remount /var/home'" "$out"
+  assert_eq "montajes: /home enlace no es 'sin montaje propio'" 0 "$(grep -c 'no es un montaje propio: no se le' <<<"$out" || true)"
 }
 
 test_tls_no_weak_suites() {

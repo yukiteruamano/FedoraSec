@@ -193,6 +193,8 @@ test_dnf_atomico_con_rpm_ostree() {
   assert_contains "dnf: firmas GPG validas" "[PASS] todos los despliegues con firma GPG valida" "$out"
   assert_contains "dnf: auditd/aide van en el sistema, no en un toolbox" "no en un toolbox" "$out"
   assert_eq "dnf: imagen sin problemas no da FAIL" 0 "$(grep -c 'FAIL' <<<"$out" || true)"
+  assert_contains "dnf: en una imagen no se lanza rpm -Va (tarda minutos)" "no hace falta rpm -Va" "$out"
+  assert_eq "dnf: en una imagen no se anuncia rpm -Va" 0 "$(grep -c 'comprobando la deriva' <<<"$out" || true)"
 
   fake_atomic_tools "$WORK/stubs-oci" "ostree-unverified-registry:quay.io/fedora/fedora-kinoite:45"
   out=$(PATH="$WORK/stubs-oci:$PATH" FEDSEC_SYSROOT=$root packages_audit)
@@ -226,4 +228,15 @@ test_dnf_ostree_staged_formato_real() {
     "$(ostree_staged_in <<<"$json_none" && echo 0 || echo 1)"
   assert_eq "ostree: tambien sin espacios" 0 \
     "$(ostree_staged_in <<<'{"staged":true}' && echo 0 || echo 1)"
+}
+
+# "ostree admin config-diff": estado y ruta relativa a /etc; lo de fedsec fuera
+test_dnf_ostree_config_drift() {
+  local out
+  out=$(printf '%s\n' 'M    ssh/sshd_config' 'A    fedsec/state' 'D    cron.deny' \
+    'A    sysctl.d/90-local-sysctl.conf' 'M    hostname' | ostree_config_drift)
+  assert_eq "ostree: config-diff con ruta absoluta" "M /etc/ssh/sshd_config" "$(head -n1 <<<"$out")"
+  assert_contains "ostree: los borrados tambien cuentan" "D /etc/cron.deny" "$out"
+  assert_eq "ostree: lo que pone fedsec no es deriva" 3 "$(grep -c . <<<"$out")"
+  assert_eq "ostree: sin cambios, vacio" "" "$(ostree_config_drift </dev/null)"
 }

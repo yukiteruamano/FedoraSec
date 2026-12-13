@@ -164,8 +164,12 @@ test_fx_desktop_flatpak_user_override() {
   printf '[Context]\nfilesystems=home;\n' >"$root/home/ana/.local/share/flatpak/overrides/org.example.App"
   out=$(FEDSEC_SYSROOT=$root desktop_audit_flatpak)
   assert_contains "flatpak: override de usuario sobre una app del sistema => WARN" \
-    "Flatpak org.example.App (sistema, para ana) ve todo tu directorio personal" "$out"
-  assert_contains "flatpak: se quita con --user" "flatpak override --user --nofilesystem=home org.example.App" "$out"
+    "(filesystems=home): org.example.App (override de ana)." "$out"
+  # el sistema ya le daba home: el override de ana no anade nada, no se repite
+  printf '[Application]\nname=org.example.App\n\n[Context]\nfilesystems=home;\n' >"$app/metadata"
+  out=$(FEDSEC_SYSROOT=$root desktop_audit_flatpak)
+  assert_contains "flatpak: la app del sistema sale una vez" "(filesystems=home): org.example.App." "$out"
+  assert_eq "flatpak: sin repetirla para ana" 0 "$(grep -c 'override de ana' <<<"$out" || true)"
 }
 
 test_fx_desktop_umask_forms() {

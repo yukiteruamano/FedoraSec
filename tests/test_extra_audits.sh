@@ -169,10 +169,10 @@ test_desktop_flatpak_and_session() {
   printf '[Context]\nsockets=wayland;\nfilesystems=xdg-documents;\n' >"$root/home/ana/.local/share/flatpak/app/com.ejemplo.Chat/current/active/metadata"
   out=$(FEDSEC_SYSROOT=$root desktop_audit_flatpak)
   assert_contains "flatpak: el override quita host pero da home => WARN home" \
-    "[WARN] Flatpak org.ejemplo.Editor (sistema) ve todo tu directorio personal" "$out"
-  assert_contains "flatpak: comando para corregirlo" "flatpak override --system --nofilesystem=home org.ejemplo.Editor" "$out"
+    "[WARN] apps de Flatpak que ven todo tu directorio personal, claves SSH y tokens incluidos (filesystems=home): org.ejemplo.Editor." "$out"
+  assert_contains "flatpak: comando para corregirlo" "flatpak override --system --nofilesystem=home APP" "$out"
   assert_eq "flatpak: host quitado por el override no se marca" 0 "$(grep -c 'todo el disco' <<<"$out" || true)"
-  assert_contains "flatpak: todos los dispositivos => WARN" "org.ejemplo.Editor (sistema) tiene acceso a todos los dispositivos" "$out"
+  assert_contains "flatpak: todos los dispositivos => WARN" "(devices=all: webcam, USB, discos, teclado): org.ejemplo.Editor." "$out"
   assert_contains "flatpak: X11 => INFO" "acceso a X11 (en una sesion X11 ven el teclado y la pantalla de las demas): org.ejemplo.Editor" "$out"
   assert_eq "flatpak: la app de usuario sin permisos amplios no se marca" 0 "$(grep -c 'com.ejemplo.Chat' <<<"$out" || true)"
 
@@ -359,6 +359,12 @@ test_boot_files_and_unpackaged() {
   assert_contains "/boot: System.map legible => INFO" "[INFO] kernel legible por cualquier usuario: /boot/System.map-7.3.8." "$out"
   chmod 600 "$root/boot/System.map-7.3.8"
   assert_contains "/boot: cerrado => PASS" "[PASS] System.map" "$(FEDSEC_SYSROOT=$root system_audit_boot_files)"
+  # kernel-core tambien los deja en /usr/lib/modules, legibles: ya no es PASS
+  mkdir -p "$root/usr/lib/modules/7.3.8"
+  install -m 0644 /dev/null "$root/usr/lib/modules/7.3.8/System.map"
+  out=$(FEDSEC_SYSROOT=$root system_audit_boot_files)
+  assert_contains "/usr/lib/modules: System.map legible => INFO" "[INFO] System.map y config del kernel legibles por cualquier usuario en /usr/lib/modules" "$out"
+  assert_eq "/usr/lib/modules legible => sin PASS falso" 0 "$(grep -c PASS <<<"$out" || true)"
   # La propiedad RPM no se puede simular en una raiz falsa (rpm pregunta al
   # anfitrion): la cubre tests/test_system.sh con rpm de verdad.
 }

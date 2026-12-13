@@ -89,7 +89,7 @@ test_browsers_flatpak_override_is_fail() {
     "$(grep -c 'org.ejemplo.Editor' <<<"$out" || true)"
   out=$(FEDSEC_SYSROOT=$root desktop_audit_flatpak)
   assert_contains "flatpak: la app normal sigue en WARN" \
-    "[WARN] Flatpak org.ejemplo.Editor (sistema) tiene acceso a todos los dispositivos" "$out"
+    "[WARN] apps de Flatpak con todos los dispositivos (devices=all: webcam, USB, discos, teclado): org.ejemplo.Editor." "$out"
   assert_eq "flatpak: el navegador no se repite en el aviso generico" 0 \
     "$(grep -c 'com.google.Chrome' <<<"$out" || true)"
   printf '[Context]\nfilesystems=!host;xdg-download;\n' >"$root/var/lib/flatpak/overrides/com.google.Chrome"
@@ -112,4 +112,21 @@ test_browsers_audit_includes_crypto_policies() {
   out=$(FEDSEC_SYSROOT=$root browsers_audit "$PROJECT/tools/chromium-ciphers.sh")
   assert_contains "browsers: la auditoria de navegadores incluye el aviso de crypto-policies" \
     "la politica criptografica de Fedora exige tls1.3" "$out"
+}
+
+# Chrome/Brave traen devices=all en su manifiesto (FIDO2, webcam): WARN con el
+# compromiso explicado, no FAIL; y no se repite por el override de un usuario
+test_browsers_flatpak_devices_all_warn() {
+  local root="$WORK/br-dev" app out
+  mkdir -p "$root/etc" "$root/home/ana/.local/share/flatpak/overrides"
+  printf 'ana:x:1000:100::/home/ana:/bin/bash\n' >"$root/etc/passwd"
+  app="$root/var/lib/flatpak/app/com.google.Chrome/current/active"
+  mkdir -p "$app"
+  printf '[Application]\nname=com.google.Chrome\n\n[Context]\ndevices=all;\n' >"$app/metadata"
+  printf '[Context]\nsockets=wayland;\n' >"$root/home/ana/.local/share/flatpak/overrides/global"
+  out=$(FEDSEC_SYSROOT=$root flatpak_audit_overrides)
+  assert_contains "flatpak: navegador con devices=all => WARN" "[WARN] el navegador com.google.Chrome de Flatpak (sistema) tiene todos los dispositivos" "$out"
+  assert_contains "flatpak: explica el compromiso" "llaves FIDO2" "$out"
+  assert_eq "flatpak: devices=all en navegador no es FAIL" 0 "$(grep -c FAIL <<<"$out" || true)"
+  assert_eq "flatpak: no se repite para ana" 0 "$(grep -c 'para ana' <<<"$out" || true)"
 }

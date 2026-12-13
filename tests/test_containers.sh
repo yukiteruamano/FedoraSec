@@ -69,3 +69,26 @@ test_containers_socket_podman() {
   assert_contains "contenedores: socket de podman montado => WARN" \
     "[WARN] x monta el socket de podman (/run/podman/podman.sock)" "$out"
 }
+
+# podman de verdad rechaza el formato entero si lleva CgroupnsMode (es de
+# Docker; podman lo llama CgroupMode). Y un toolbox se resume en una linea.
+test_containers_podman_formato_y_toolbox() {
+  local fake="$WORK/fake-podman-real" out
+  cat >"$fake" <<'SH'
+#!/bin/sh
+case "$1" in
+  ps) echo 1a2b ;;
+  info) echo true ;;
+  inspect)
+    case "$*" in *CgroupnsMode*) echo 'Error: template: cant evaluate field CgroupnsMode' >&2; exit 125 ;; esac
+    echo 'fedora-devel|true|host|host|[]|["label=disable"]|root:root|/>/run/host>true /dev>/dev>true |  |host|host|host|host||0|0|true'
+    ;;
+esac
+SH
+  chmod +x "$fake"
+  out=$(FEDSEC_PODMAN=$fake containers_audit_podman)
+  assert_eq "podman: el formato no lleva el campo de Docker" 0 "$(grep -c 'no acepta el formato' <<<"$out" || true)"
+  assert_contains "podman: toolbox => una INFO" "[INFO] fedora-devel es un contenedor de toolbox" "$out"
+  assert_eq "podman: toolbox no da WARN por cada permiso" 0 "$(grep -c WARN <<<"$out" || true)"
+  assert_eq "podman: solo toolbox => no dice 'ningun contenedor'" 0 "$(grep -c 'ningun contenedor' <<<"$out" || true)"
+}

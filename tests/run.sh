@@ -249,12 +249,45 @@ test_sysctl_docker_profile() {
   # dockerd o netavark cuando hace falta, la config no lo nombra
   assert_eq "sysctl: la config no fija ip_forward" 0 "$(grep -c 'net.ipv4.ip_forward' <<<"$out" || true)"
   assert_contains "docker: bridge-nf opcional" "1 net.bridge.bridge-nf-call-iptables 1" "$out"
-  assert_contains "docker: max_map_count" "0 vm.max_map_count 262144" "$out"
+  # Fedora ya lo deja en 1048576 (Proton/Steam); bajarlo no da seguridad
+  assert_eq "sysctl: la config no baja max_map_count" 0 "$(grep -c 'vm.max_map_count' <<<"$out" || true)"
   assert_contains "workstation: userns no a 0" "0 user.max_user_namespaces 10000" "$out"
 }
 
 
 
+
+test_sysctl_value_ok_estricto() {
+  local k
+  sysctl_value_ok kernel.sysrq 16 176 && k=ok || k=no
+  assert_eq "sysctl: sysrq 16 (solo sync) cumple con 176" ok "$k"
+  sysctl_value_ok kernel.sysrq 438 176 && k=ok || k=no
+  assert_eq "sysctl: sysrq con bits de mas no cumple" no "$k"
+  sysctl_value_ok kernel.yama.ptrace_scope 2 1 && k=ok || k=no
+  assert_eq "sysctl: ptrace_scope 2 es mas estricto que 1" ok "$k"
+  sysctl_value_ok kernel.perf_event_paranoid 2 3 && k=ok || k=no
+  assert_eq "sysctl: perf_event_paranoid 2 no llega a 3" no "$k"
+  sysctl_value_ok kernel.warn_limit 0 100 && k=ok || k=no
+  assert_eq "sysctl: warn_limit 0 es sin limite" no "$k"
+  sysctl_value_ok kernel.oops_limit 10000 100 && k=ok || k=no
+  assert_eq "sysctl: oops_limit mas alto no cumple" no "$k"
+  sysctl_value_ok user.max_user_namespaces 0 10000 && k=ok || k=no
+  assert_eq "sysctl: userns 0 es mas estricto" ok "$k"
+  sysctl_value_ok net.ipv4.conf.all.rp_filter 1 2 && k=ok || k=no
+  assert_eq "sysctl: sin modo, solo vale el igual" no "$k"
+}
+
+test_sysctl_audit_tuning_es_info() {
+  local root="$WORK/sysctl-tune" out
+  mkdir -p "$root/proc/sys/vm" "$root/proc/sys/kernel"
+  printf '0\n' >"$root/proc/sys/vm/dirty_bytes"
+  printf '16\n' >"$root/proc/sys/kernel/sysrq"
+  printf 'vm.dirty_bytes = 805306368\nkernel.sysrq = 176\n' >"$root/conf"
+  out=$(FEDSEC_PROC_SYS=$root/proc/sys sysctl_audit_file "$root/conf")
+  assert_contains "sysctl: ajuste de rendimiento => INFO" "[INFO] vm.dirty_bytes = 0 (el fichero pide 805306368" "$out"
+  assert_contains "sysctl: valor mas estricto => PASS" "[PASS] kernel.sysrq = 16 (el fichero pide 176" "$out"
+  assert_eq "sysctl: ni ajuste ni mas estricto dan FAIL" 0 "$(grep -c FAIL <<<"$out" || true)"
+}
 
 test_modprobe_keeps_docker_modules() {
   local mod hits=''

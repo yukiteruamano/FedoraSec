@@ -84,7 +84,7 @@ logging_audit_journald() {
   if [[ -n "$maxuse" ]]; then
     report_pass "journald acotado a $maxuse (SystemMaxUse)"
   else
-    report_warn "journald sin SystemMaxUse: el journal crece hasta el limite que calcula systemd (10% del sistema de ficheros); fijalo en /etc/systemd/journald.conf.d/"
+    report_info "journald sin SystemMaxUse: vale el tope de serie de systemd (10% del sistema de ficheros, maximo 4G). Fijalo en /etc/systemd/journald.conf.d/ si quieres otro"
   fi
   # reenviar a syslog sin rsyslog no rompe nada: escribe en un socket vacio
   forward=$(logging_journald_get ForwardToSyslog)
@@ -152,6 +152,36 @@ logging_audit_integrity() {
   fi
 }
 
+# usage: logging_coredump_get CLAVE -> valor efectivo en coredump.conf y sus
+# drop-ins (/usr/lib y /etc; el ultimo que la fija gana). Vacio: el de serie.
+logging_coredump_get() {
+  local file value=''
+  while IFS= read -r file; do
+    [[ -r "$file" ]] || continue
+    grep -qE "^[[:space:]]*$1[[:space:]]*=" "$file" || continue
+    value=$(shell_conf_get "$file" "$1")
+  done < <(
+    printf '%s\n' "$(sysroot_path /etc/systemd/coredump.conf)"
+    { compgen -G "$(sysroot_path /usr/lib/systemd/coredump.conf.d)/*.conf" || true
+      compgen -G "$(sysroot_path /etc/systemd/coredump.conf.d)/*.conf" || true; } |
+      awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-
+  )
+  printf '%s\n' "$value"
+}
+
+# usage: logging_audit_coredump -> con systemd-coredump (lo de serie en Fedora)
+# los volcados van a /var/lib/systemd/coredump, solo legibles por root, y los
+# de cualquier proceso, servicios incluidos: limits.conf no los corta
+logging_audit_coredump() {
+  local storage
+  storage=$(logging_coredump_get Storage)
+  if [[ "${storage,,}" == none ]]; then
+    report_pass "systemd-coredump no guarda volcados de memoria (Storage=none): solo deja la traza en el journal"
+  else
+    report_info "systemd-coredump guarda los volcados en /var/lib/systemd/coredump (Storage=${storage:-external}, solo root los lee): la memoria de un proceso que falle, con sus secretos, queda en disco unos dias. Si no depuras: Storage=none en /etc/systemd/coredump.conf.d/"
+  fi
+}
+
 # usage: logging_audit_cores -> un volcado de un proceso de root contiene sus
 # secretos; core_pattern con "|" ejecuta un programa como root
 logging_audit_cores() {
@@ -159,7 +189,9 @@ logging_audit_cores() {
   file=$FEDSEC_PROC_SYS/kernel/core_pattern
   if has_runtime && [[ -r "$file" ]]; then
     IFS= read -r pattern <"$file" || true
-    if [[ "$pattern" == \|* ]]; then
+    if [[ "$pattern" == \|*systemd-coredump* ]]; then
+      logging_audit_coredump
+    elif [[ "$pattern" == \|* ]]; then
       report_info "los volcados de memoria se pasan a un programa que corre como root: ${pattern#|}"
     elif [[ "$pattern" == /* ]] && dir=$(dirname "$pattern") && [[ -n $(loose_paths "$(sysroot_path "$dir")") ]]; then
       report_warn "core_pattern escribe en $dir, que otros usuarios pueden modificar"

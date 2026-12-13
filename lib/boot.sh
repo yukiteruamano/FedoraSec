@@ -160,6 +160,11 @@ boot_audit_loader() {
   grub=$(sysroot_path /boot/grub2/grub.cfg)
   user=$(sysroot_path /boot/grub2/user.cfg)
   boot_audit_bls
+  if [[ -d "${grub%/*}" && ! -x "${grub%/*}" ]]; then
+    # /boot/grub2 es 0700: sin root ni se sabe si grub.cfg existe
+    report_skip "sin root no se lee /boot/grub2 (contrasena del arranque)"
+    return 0
+  fi
   if [[ ! -e "$grub" ]]; then
     if platform_is_atomic; then
       report_info "sin /boot/grub2/grub.cfg: en la variante de imagen lo genera ostree/bootupd. La contrasena del arranque se pone igual con 'grub2-setpassword'"
@@ -172,8 +177,10 @@ boot_audit_loader() {
     report_pass "arranque con contrasena (grub2-setpassword, /boot/grub2/user.cfg)"
   elif [[ ! -r "$grub" ]]; then
     report_skip "sin root no se lee /boot/grub2/grub.cfg"
-  elif grep -qE '^[[:space:]]*set[[:space:]]+superusers=' "$grub"; then
-    report_pass "arranque con contrasena (superusers en grub.cfg)"
+  elif grep -qE '^[[:space:]]*password_pbkdf2[[:space:]]+[^[:space:]]+[[:space:]]+grub\.pbkdf2\.' "$grub"; then
+    # el grub.cfg de Fedora siempre trae 'set superusers="root"' dentro del if
+    # que carga user.cfg: solo cuenta un hash escrito en el propio grub.cfg
+    report_pass "arranque con contrasena (password_pbkdf2 en grub.cfg)"
   else
     report_warn "GRUB2 sin contrasena: cualquiera edita la entrada y arranca con init=/bin/sh (grub2-setpassword; con Secure Boot y lockdown, la contrasena del firmware es la que de verdad cierra la puerta)"
   fi
@@ -211,7 +218,28 @@ boot_audit_ostree() {
     return 0
   fi
   report_info "despliegues de ostree (el * esta en marcha):"
-  grep -E '^[[:space:]]*\*|^[[:space:]]+[0-9a-f]{64}' <<<"$status" | head -n 4 | indent_lines || true
+  ostree_deployments <<<"$status" | indent_lines
+}
+
+# usage: ostree_deployments < salida de "ostree admin status" -> una linea por
+# despliegue: "* 45.20261211.0 2e24cf8c4492 (staged)". La cabecera de cada uno
+# es "[* ] OSNAME CHECKSUM.SERIAL [(staged|pending|rollback)]" y su version va
+# en la linea "Version:" que la sigue.
+ostree_deployments() {
+  awk '
+    function flush() { if (head != "") print head (ver != "" ? " " ver : "") id tag; head = "" }
+    /^[* ] [^ ]+ [0-9a-f]{64}[.][0-9]+/ {
+      flush()
+      head = substr($0, 1, 1)
+      n = (head == "*") ? 3 : 2
+      id = " " substr($n, 1, 12)
+      tag = ($(n + 1) != "") ? " " $(n + 1) : ""
+      ver = ""
+      next
+    }
+    head != "" && $1 == "Version:" { ver = $2 }
+    END { flush() }
+  '
 }
 
 boot_audit_secure_boot() {
@@ -236,7 +264,7 @@ boot_audit_secure_boot() {
   case "$value" in
     1) report_pass "Secure Boot activo" ;;
     0)
-      report_warn "Secure Boot desactivado: en Fedora el kernel y el shim van firmados, asi que no hay motivo para apagarlo. Con el activo (y lockdown=integrity) ni root puede cargar un kernel parcheado ni leer /dev/mem; con el apagado, init=/bin/sh desde GRUB da root sin contrasena. Activalo en el firmware (mokutil --sb-state lo confirma)"
+      report_warn "Secure Boot desactivado: en Fedora el kernel y el shim van firmados, asi que no hay motivo para apagarlo. Con el activo (y lockdown=integrity) ni root puede cargar un kernel parcheado ni leer /dev/mem; con el apagado, quien llegue al equipo puede arrancar un cargador o un kernel modificado (bootkit) sin que nada lo detecte. Editar la linea de GRUB (init=/bin/sh) no lo impide Secure Boot sino la contrasena de GRUB. Activalo en el firmware (mokutil --sb-state lo confirma)"
       ;;
     *) report_skip "no se puede leer el estado de Secure Boot (ni efivars, ni mokutil, ni bootctl)" ;;
   esac
