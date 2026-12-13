@@ -143,7 +143,8 @@ test_desktop_policies_json_valid() {
   command -v python3 >/dev/null 2>&1 || return 0
   for file in "$PROJECT"/configs/firefox-policies.json "$PROJECT"/configs/mozilla-policies.json \
     "$PROJECT"/configs/chromium-policies.json "$PROJECT"/configs/brave-policies.json \
-    "$PROJECT"/configs/firefox-policies-v1.json "$PROJECT"/configs/firefox-policies-v2.json; do
+    "$PROJECT"/configs/firefox-policies-v1.json "$PROJECT"/configs/firefox-policies-v2.json \
+    "$PROJECT"/configs/mozilla-policies-v1.json; do
     if python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$file" 2>/dev/null; then
       result=ok
     else

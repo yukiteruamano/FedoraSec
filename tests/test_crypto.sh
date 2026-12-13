@@ -68,6 +68,50 @@ test_crypto_subpolitica_que_afloja() {
   out=$(FEDSEC_SYSROOT=$root crypto_audit)
   assert_contains "crypto: DEFAULT:AD-SUPPORT => WARN" "[WARN] politica del sistema: DEFAULT:AD-SUPPORT" "$out"
   assert_contains "crypto: la subpolitica afloja la base" "AD-SUPPORT afloja la base" "$out"
+  assert_contains "crypto: AD-SUPPORT es RC4 y MD5 en Kerberos" "vuelven RC4 y MD5 en Kerberos" "$out"
+  assert_contains "crypto: quitarla deja la base" "quitala con update-crypto-policies --set DEFAULT" "$out"
+  # SHA1 vuelve a admitir firmas SHA-1: afloja; NO-SHA1 se conserva al quitarla
+  printf 'DEFAULT:NO-SHA1:SHA1\n' >"$root/etc/crypto-policies/config"
+  out=$(FEDSEC_SYSROOT=$root crypto_audit)
+  assert_contains "crypto: la subpolitica SHA1 => WARN" "(SHA1 afloja la base: vuelve a admitir firmas SHA-1" "$out"
+  assert_contains "crypto: al quitarla se conservan las demas" "update-crypto-policies --set DEFAULT:NO-SHA1" "$out"
+}
+
+test_crypto_explica_las_opciones() {
+  local root out
+  root=$(crypto_root guia DEFAULT)
+  out=$(FEDSEC_SYSROOT=$root crypto_audit)
+  assert_contains "crypto: explica la politica actual" "DEFAULT: lo de serie: TLS 1.2 y 1.3" "$out"
+  assert_contains "crypto: explica NO-SHA1 y lo que rompe" "NO-SHA1: quita SHA-1 de hashes y firmas en todo" "$out"
+  assert_contains "crypto: explica NO-HMAC-SHA1" "NO-HMAC-SHA1: quita HMAC-SHA1" "$out"
+  assert_contains "crypto: la orden para quitar SHA-1" "quitar SHA-1:   update-crypto-policies --set DEFAULT:NO-SHA1" "$out"
+  assert_contains "crypto: la misma orden con fedsec" "fedsec install --apply --crypto-policy DEFAULT:NO-SHA1 crypto" "$out"
+  assert_contains "crypto: como volver atras" "volver atras:   update-crypto-policies --set DEFAULT" "$out"
+  assert_contains "crypto: cuando entra en vigor" "entra al reiniciar" "$out"
+
+  # con NO-SHA1 puesta ya no se propone, y se explica lo que hace
+  printf 'DEFAULT:NO-SHA1\n' >"$root/etc/crypto-policies/config"
+  out=$(FEDSEC_SYSROOT=$root crypto_audit)
+  assert_contains "crypto: DEFAULT:NO-SHA1 => PASS" "[PASS] politica del sistema: DEFAULT:NO-SHA1" "$out"
+  assert_eq "crypto: NO-SHA1 puesta no se vuelve a proponer" 0 "$(grep -c 'quitar SHA-1:' <<<"$out" || true)"
+  assert_contains "crypto: describe cada parte de la politica" "NO-SHA1: quita SHA-1" "$out"
+  assert_contains "crypto: aun se propone NO-HMAC-SHA1" "DEFAULT:NO-SHA1:NO-HMAC-SHA1" "$out"
+  assert_contains "crypto: volver atras es la actual" "volver atras:   update-crypto-policies --set DEFAULT:NO-SHA1" "$out"
+
+  printf 'FUTURE\n' >"$root/etc/crypto-policies/config"
+  out=$(FEDSEC_SYSROOT=$root crypto_audit)
+  assert_contains "crypto: FUTURE ya lo quita todo" "FUTURE ya quita SHA-1 y CBC-SHA1" "$out"
+  assert_eq "crypto: con FUTURE no se propone NO-SHA1" 0 "$(grep -c 'NO-SHA1' <<<"$out" || true)"
+}
+
+test_crypto_apply_explica_la_politica() {
+  local root out
+  root=$(crypto_root apply-sha1 DEFAULT)
+  out=$(FEDSEC_SYSROOT=$root crypto_apply DEFAULT:NO-SHA1 2>&1)
+  assert_contains "crypto_apply: la orden de NO-SHA1" "update-crypto-policies --set DEFAULT:NO-SHA1" "$out"
+  assert_contains "crypto_apply: explica la subpolitica" "NO-SHA1: quita SHA-1 de hashes y firmas" "$out"
+  assert_contains "crypto_apply: como aplicarlo" "fedsec install --apply --crypto-policy DEFAULT:NO-SHA1 crypto" "$out"
+  assert_eq "crypto_apply: sin FUTURE no habla de RSA de 2048" 0 "$(grep -c 'rompe certificados RSA de 2048' <<<"$out" || true)"
 }
 
 test_crypto_backend_ausente() {

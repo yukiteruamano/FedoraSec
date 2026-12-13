@@ -71,7 +71,7 @@ check_trusted_home() {
 # Secciones de "audit --only", en el orden del informe. "deep" solo se hace con
 # --deep o si se nombra.
 readonly AUDIT_KEYS=(sysctl kconfig cmdline crypto browsers system ssh services time fstab
-  privesc secrets boot logging mail packages firewall nfs avahi docker containers desktop
+  privesc secrets boot logging mail packages firewall nfs avahi docker containers podman desktop
   networkmanager dns selinux deep)
 
 usage() {
@@ -101,6 +101,22 @@ Comandos:
                               autorizadas (te puedes quedar sin acceso por SSH).
                               --crypto-policy: la politica que aplica el
                               componente crypto (sin ella, crypto solo explica).
+                              Ej.: --crypto-policy DEFAULT:NO-SHA1 crypto quita
+                              SHA-1 de firmas y hashes; FUTURE es mas estricta y
+                              rompe certificados RSA de 2048 bits. "audit --only
+                              crypto" explica cada opcion y como deshacerla.
+                              cmdline anade los parametros de arranque con grubby
+                              (o rpm-ostree kargs en Silverblue/Kinoite); "audit
+                              --only cmdline" dice que hace cada uno y la orden
+                              para poner solo los que elijas. Aguantan las
+                              actualizaciones; en la atomica no estan en los
+                              despliegues anteriores (rpm-ostree rollback).
+                              podman pone un tope de 10 MiB a los logs en fichero
+                              de cada contenedor (los del journal ya los acota
+                              journald). podman-prune instala una limpieza semanal
+                              de imagenes que no usa ningun contenedor (de root y
+                              de cada usuario; no toca contenedores ni volumenes);
+                              hay que activarla con systemctl, fedsec dice como.
   list-backups                Lista las copias y que cambiaria deshacer cada una.
   rollback [--dry-run] <id>   Deshace una copia concreta (un install, restore o rollback).
                               Comprueba antes que la copia esta integra y guarda el
@@ -124,9 +140,10 @@ Componentes: ${INSTALL_COMPONENTS[*]} (por defecto, todos)
 Si install, rollback o restore se cortan a medias (error, Ctrl-C), lo que ya
 habian cambiado se deshace solo: se aplica todo o nada.
 
-Los ficheros originales del sistema no se sustituyen: a openssl.cnf y
-sshd_config se les anade solo la linea que carga el drop-in del proyecto, y a
-/etc/ufw/after{,6}.rules solo el bloque de ufw-docker.
+Los ficheros originales del sistema no se sustituyen: se escriben drop-ins
+nuevos (sshd_config.d, sysctl.d, resolved.conf.d...) y, donde no hay drop-in
+(nfs.conf, avahi-daemon.conf, main.cf), se anaden lineas dejando comentado lo
+anterior. El cortafuegos es firewalld: fedsec lo audita, no lo cambia.
 
 Como root, ejecutalo desde una carpeta que solo root pueda modificar
 (./install.sh lo instala en /opt/fedsec).
@@ -186,6 +203,7 @@ audit_run() {
     avahi) avahi_audit ;;
     docker) docker_audit "$CONFIGS_DIR" ;;
     containers) containers_audit ;;
+    podman) podman_audit ;;
     desktop) desktop_audit ;;
     networkmanager) nm_audit ;;
     dns) resolved_audit ;;

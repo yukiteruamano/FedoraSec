@@ -37,10 +37,10 @@ lib/platform.sh            lo único que cambia entre tradicional y atómica (sy
 lib/fedora/                lo que solo existe en Fedora (crypto-policies, resolved, dnf5/rpm-ostree, SELinux)
 lib/common.sh              salida, contadores, rutas inyectables (--root, tests)
 lib/sysctl.sh              auditoría/aplicación de sysctl y solapamientos con /etc/sysctl.conf
-lib/kernel_cmdline.sh      parámetros de arranque que Fedora no pone (grubby / rpm-ostree kargs)
+lib/kernel_cmdline.sh      parámetros de arranque que Fedora no pone: qué hace cada uno y cómo ponerlos (grubby / rpm-ostree kargs)
 lib/kconfig.sh             config del kernel: requisitos de contenedores, LSM, hardening
 lib/ssh.sh                 sshd y cliente ssh: drop-in, valores efectivos, guardián de bloqueo
-lib/services.sh            servicios systemd que conviene apagar y puertos a la escucha con su proceso
+lib/services.sh            servicios que conviene apagar (con su socket/path), cups, daemons sin hardware y puertos a la escucha
 lib/system.sh              montajes, cuentas, permisos, SUID y capacidades
 lib/privesc.sh             escalada local: sudoers, su, PAM, PATH de root, cuentas, homes, unidades y cron
 lib/boot.sh                CPU, estado del kernel, cifrado de disco, GRUB2/BLS, Secure Boot, USB
@@ -53,14 +53,15 @@ lib/nfs.sh                 cliente NFSv3: puertos fijos de statd/lockd en /etc/n
 lib/avahi.sh               Avahi limitado a tu red (allow-interfaces, check-response-ttl) y su auditoría
 lib/needrestart.sh         reinicios pendientes: despliegue de ostree, kernel nuevo, bibliotecas sustituidas
 lib/fedora/dnf.sh          dnf5 (firmas, repos, actualizaciones, avisos) y rpm-ostree/bootc en la atómica
-lib/fedora/firewall.sh     firewalld: zonas, servicios abiertos y el aviso del bypass de Docker
+lib/fedora/firewall.sh     firewalld: zonas (FedoraWorkstation de serie), lo que se ve por ellas y el bypass de Docker
 lib/fedora/selinux.sh      modo, booleanos, denegaciones AVC y deriva de etiquetas
 lib/fedora/resolved.sh     systemd-resolved: DNSSEC, DoT, stub y el aviso de DNS rebinding
-lib/fedora/cryptopolicy.sh política TLS efectiva (crypto-policies) y variables laxantes
+lib/fedora/cryptopolicy.sh política TLS efectiva (crypto-policies), variables laxantes y qué hace cada subpolítica (NO-SHA1...)
 lib/docker.sh              daemon.json, grupo docker, daemon por TCP y socket, almacenamiento
 lib/containers.sh          contenedores en marcha: privilegiados, socket, montajes, puertos, límites
-lib/desktop.sh             escritorio: X11/Wayland, GNOME, polkit, políticas de navegadores
-lib/flatpakpol.sh          políticas de los navegadores de Flatpak (dónde las lee cada uno)
+lib/podman.sh              configuración de podman (de serie en Fedora): containers.conf, registries.conf, policy.json, podman.socket, Quadlets, tope de los logs y espacio de las imágenes, del sistema y de cada usuario
+lib/desktop.sh             escritorio: X11/Wayland, GNOME, polkit, políticas de Firefox, Thunderbird y Chromium
+lib/flatpakpol.sh          políticas de los navegadores y de Thunderbird de Flatpak (dónde las lee cada uno)
 lib/netmgr.sh              NetworkManager: permisos, perfiles Wi-Fi, MAC e IPv6
 lib/nmvpn.sh               VPN de NetworkManager: WireGuard y OpenVPN
 lib/state.sh               avisos aceptados y comparación con la auditoría guardada
@@ -83,19 +84,22 @@ docs/PRUEBA-DE-CAMPO.md    qué hacer en un equipo real, en qué orden
 | `ssh-client-hardening.conf`| `/etc/ssh/ssh_config.d/50-hardening.conf`        | `ssh-client` |
 | `sudoers-hardening`        | `/etc/sudoers.d/50-fedsec` (0440): `use_pty`, registro, `secure_path` | `sudoers` |
 | `docker-daemon.json`       | `/etc/docker/daemon.json` (no pisa uno existente) | `docker`  |
+| `podman-fedsec.conf`       | `/etc/containers/containers.conf.d/50-fedsec.conf`: `log_size_max` de 10 MiB para los logs en fichero (`k8s-file`); los del journal, lo de serie, ya los acota journald | `podman` |
+| `fedsec-podman-prune.service` y `.timer` | `/etc/systemd/system/` (imágenes de root) y `/etc/systemd/user/` (las de cada usuario): cada semana `podman image prune` de las colgantes y de las que no usa ningún contenedor con más de 30 días. Nunca `system prune`: no toca contenedores (los toolbox parados se quedan) ni volúmenes. Se activa con `systemctl` (fedsec da la orden) | `podman-prune` (solo si se nombra) |
 | `audit-rules`              | `/etc/audit/rules.d/50-fedsec.rules` (0640), sin las rutas que no existen | `auditd` |
 | `fedsec-audit.service`     | `/etc/systemd/system/fedsec-audit.service`       | `cron`    |
 | `fedsec-audit.timer`       | `/etc/systemd/system/fedsec-audit.timer`         | `cron`    |
 | `fedsec-cron`              | `/etc/cron.weekly/fedsec` (0755), alternativa con cronie | `cron` |
 | `firefox-policies.json`    | `/etc/firefox/policies/policies.json`: TLS, HTTPS obligatorio, sin DoH propio, extensiones solo de addons.mozilla.org, sin telemetría, IA bloqueada (no pisa uno existente, salvo el que instaló una versión anterior); también en la extensión `org.mozilla.firefox.systemconfig` del Firefox de Flatpak | `mozilla` |
-| `mozilla-policies.json`    | `/etc/thunderbird/policies/policies.json` (no pisa uno existente) | `mozilla` |
+| `mozilla-policies.json`    | `/etc/thunderbird/policies/policies.json`: TLS 1.2 como mínimo, DNS del sistema (sin DoH), sin telemetría, extensiones solo de addons.thunderbird.net (no pisa uno existente, salvo el de la versión anterior, `mozilla-policies-v1.json`). Thunderbird se detecta por su binario; el de Flatpak no lee políticas de fuera (no tiene extensión `systemconfig`): se avisa y no se escribe nada | `mozilla` |
 | `chromium-policies.json`   | HTTPS obligatorio, `DnsOverHttpsMode: off`, sin extensiones de fuera de la tienda, sin telemetría, sin IA, en `/etc/chromium/policies/managed/`, `/etc/opt/chrome/policies/managed/` y `/etc/brave/policies/managed/` (`fedsec.json`), solo de los navegadores instalados; Chromium de Flatpak, en su extensión `org.chromium.Chromium.Extension.fedsec` | `chromium` |
 | `brave-policies.json`      | Solo Brave (`/etc/brave/policies/managed/fedsec-brave.json`, también el de Flatpak): sin Tor ni VPN de Brave, sin P3A, sin Web Discovery, sin Leo ni IA local, sin Web3 y sin News/Talk | `chromium` |
 | `postfix-local.cf`         | `/etc/postfix/main.cf`: **solo** cambia esos parámetros (lo anterior queda comentado) | `postfix` (solo si se nombra) |
 | `nm-privacy.conf`          | `/etc/NetworkManager/conf.d/50-fedsec-privacy.conf`: MAC Wi-Fi distinta en cada red, IPv6 sin la MAC y con direcciones temporales | `networkmanager` (solo si se nombra) |
 
 `install` sin componentes instala todos menos `dns`, `networkmanager`, `postfix`,
-`nfs`, `avahi`, `cmdline` y `crypto`, que solo se aplican si los nombras.
+`nfs`, `avahi`, `podman-prune`, `cmdline` y `crypto`, que solo se aplican si
+los nombras.
 `cmdline` y `crypto` no escriben ficheros, así que ni la copia de seguridad ni
 `restore` los deshacen: `cmdline` imprime la orden que lo revierte y `crypto`
 solo cambia la política que nombres
@@ -156,8 +160,8 @@ Secciones del informe:
 
 ```
 sysctl kconfig cmdline crypto browsers system ssh services time fstab privesc
-secrets boot logging mail packages nfs avahi docker containers desktop
-networkmanager dns deep
+secrets boot logging mail packages firewall nfs avahi docker containers podman
+desktop networkmanager dns selinux deep
 ```
 
 `deep` (world-writable, SUID, binarios sin paquete) solo se hace con `--deep`.
@@ -201,3 +205,56 @@ Fedora no permite compilar el kernel en la variante de imagen y no lo necesita.
 `configs/fedora-kernel-container.config`, que se derivaron del kernel real de
 Fedora 45. El endurecimiento que sí queda por hacer va por línea de arranque:
 `fedsec install --apply cmdline`.
+
+`fedsec audit --only cmdline` explica qué hace cada parámetro que falta y lo
+que cuesta (`debugfs=off` deja sin `perf`/`bpftrace`; `intel_iommu=on` da
+problemas en algún portátil), y da la orden para poner solo los que elijas:
+
+```
+# tradicional
+grubby --update-kernel=ALL --args="init_on_free=1 vsyscall=none"
+grubby --update-kernel=ALL --remove-args="init_on_free=1 vsyscall=none"
+# Silverblue / Kinoite
+rpm-ostree kargs --append-if-missing=init_on_free=1 --append-if-missing=vsyscall=none
+rpm-ostree kargs --delete-if-present=init_on_free=1 --delete-if-present=vsyscall=none
+```
+
+**No hay que volver a ponerlos tras cada actualización.** Comprobado en el
+código, no supuesto:
+
+- Atómica: `rpm-ostree` copia los kargs del despliegue pendiente (o del
+  arrancado) a cada despliegue nuevo (`rpmostree-sysroot-upgrader.cxx`, arreglo
+  de rpm-ostree#1392). Pasa con `rpm-ostree upgrade`, con las actualizaciones
+  automáticas y con las de Discover o GNOME Software. Se pierden al arrancar un
+  despliegue anterior a ponerlos (`rpm-ostree rollback` o la entrada vieja del
+  menú de GRUB), porque esos despliegues no se cambian nunca, y al reinstalar.
+- Tradicional: `grubby --update-kernel=ALL` los escribe en todas las entradas
+  BLS, en `/etc/kernel/cmdline` (de donde los coge cada kernel nuevo) y en
+  `GRUB_CMDLINE_LINUX`.
+
+Los que ya están puestos para el próximo arranque (`rpm-ostree kargs`,
+`grubby --info=DEFAULT`) salen como INFO, «falta reiniciar», y no se vuelven a
+pedir.
+
+## Política criptográfica
+
+`fedsec audit --only crypto` explica qué hace la política actual y qué
+añadiría cada subpolítica. Se combinan con dos puntos y se cambian como root
+(también en la atómica: la política vive en `/etc`):
+
+| Política               | Qué quita                                     | Qué puede romper |
+|------------------------|-----------------------------------------------|------------------|
+| `DEFAULT` (de serie)   | TLS < 1.2, RSA/DH < 2048, firmas SHA-1 en TLS y certificados | nada habitual |
+| `DEFAULT:NO-SHA1`      | además SHA-1 en DNSSEC, firmas de RPM, PKCS#12 y S/MIME | repos de terceros con claves viejas, zonas DNSSEC con SHA-1, `.p12` antiguos |
+| `DEFAULT:NO-SHA1:NO-HMAC-SHA1` | además las suites TLS CBC-SHA1 y `hmac-sha1` de SSH | firmware y SSH muy antiguos |
+| `FUTURE`               | RSA/DH < 3072, AES-128, RSA estático, CBC en SSH | certificados RSA de 2048 bits (NAS, routers) |
+
+```
+update-crypto-policies --set DEFAULT:NO-SHA1      # o:
+fedsec install --apply --crypto-policy DEFAULT:NO-SHA1 crypto   # comprueba OpenSSL y sshd
+update-crypto-policies --show                     # la actual
+update-crypto-policies --set DEFAULT              # volver atrás
+```
+
+Entra al reiniciar (o al reiniciar cada programa). `AD-SUPPORT`, `SHA1` y
+`NO-ENFORCE-EMS` aflojan la base: el informe las marca como WARN.

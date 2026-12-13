@@ -18,19 +18,31 @@
 # quita un servicio, pero no los ejecuta (fedsec no tiene "install firewall";
 # cambiar la zona por defecto es una decision del usuario y se hace a mano).
 #
-# Depende de svc_exists, svc_enabled, svc_active, svc_hint (lib/platform.sh),
-# sysroot_path, shell_conf_get, is_live_system, report_* (lib/common.sh) y de
-# docker_detected (lib/docker.sh).
+# Depende de svc_exists, svc_enabled, svc_enabled_any, svc_active, svc_hint y
+# pkg_remove_hint (lib/platform.sh), sysroot_path, shell_conf_get,
+# is_live_system, has_runtime, report_* (lib/common.sh), services_listeners
+# (lib/services.sh) y docker_detected (lib/docker.sh).
 
 readonly FIREWALL_CONF=/etc/firewalld/firewalld.conf
 readonly FIREWALL_ZONES_ETC=/etc/firewalld/zones
 readonly FIREWALL_ZONES_LIB=/usr/lib/firewalld/zones
 # Restos de ufw: en Fedora sobra (firewalld es el cortafuegos del sistema)
 readonly FIREWALL_UFW_CONF=/etc/ufw/ufw.conf
+readonly FIREWALL_UFW_UNIT=ufw.service
 # Servicios de una zona que un puesto puede declarar sin abrir nada de mas:
-# estos dos van siempre; mdns y samba-client solo si su servicio esta instalado
-# y habilitado (los mira firewall_service_allowed)
+# estos dos van siempre; mdns solo si avahi esta habilitado y samba-client si
+# hay un cliente SMB (los mira firewall_service_allowed)
 readonly FIREWALL_SERVICES_OK='ssh dhcpv6-client'
+# Zona de serie de Workstation, KDE, Silverblue y Kinoite: el %posttrans de
+# firewalld enlaza firewalld.conf a firewalld-workstation.conf segun el
+# VARIANT_ID de /etc/os-release (en el resto, firewalld-standard.conf: public).
+# Declara ssh, dhcpv6-client y samba-client y, ademas, TODOS los puertos TCP y
+# UDP de 1025 a 65535: solo filtra los puertos bajos.
+readonly FIREWALL_ZONE_DESKTOP=FedoraWorkstation
+# Bibliotecas y programas de un cliente SMB: samba-client (UDP 137-138, la
+# resolucion NetBIOS) sirve a quien navega por carpetas de Windows. libsmbclient
+# la usan kio-extras (Dolphin) y gvfs-smb (Nautilus); smbclient es el de consola
+readonly FIREWALL_SMB_CLIENTS='/usr/bin/smbclient /usr/lib64/libsmbclient.so.0 /usr/lib/libsmbclient.so.0'
 
 # usage: firewall_cmd ARGS... -> firewall-cmd con limite de tiempo; 1 si no esta
 firewall_cmd() {
@@ -167,16 +179,70 @@ firewall_active_zones() {
     /^[[:space:]]+sources:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); print z "|sources|" v }'
 }
 
+# usage: firewall_smb_client -> 0 si hay un cliente SMB (o un samba que hable
+# NetBIOS) que use lo que abre samba-client
+firewall_smb_client() {
+  local file
+  for file in $FIREWALL_SMB_CLIENTS; do
+    [[ -e "$(sysroot_path "$file")" ]] && return 0
+  done
+  svc_enabled smb.service || svc_enabled nmb.service
+}
+
 # usage: firewall_service_allowed SERVICIO -> 0 si el puesto puede declararlo
 # con motivo: ssh, dhcpv6-client (el equipo coge IPv6 por DHCP), mdns si avahi
-# esta habilitado y samba-client si hay servidor samba
+# esta habilitado (o su socket) y samba-client si hay un cliente SMB. Es un
+# servicio de cliente: lo que abre son las respuestas NetBIOS, no un servidor
 firewall_service_allowed() {
   if [[ " $FIREWALL_SERVICES_OK " == *" $1 "* ]]; then return 0; fi
   case "$1" in
-    mdns) svc_enabled avahi-daemon.service ;;
-    samba-client) svc_enabled smb.service || svc_enabled nmb.service ;;
+    mdns) svc_enabled_any avahi-daemon.service ;;
+    samba-client) firewall_smb_client ;;
     *) return 1 ;;
   esac
+}
+
+# usage: firewall_ports_cover PUERTO PROTO "PUERTOS" -> 0 si alguno de los
+# puertos de una zona ("1025-65535/tcp 8080/udp") deja pasar PUERTO/PROTO
+firewall_ports_cover() {
+  local spec range proto lo hi
+  for spec in $3; do
+    range=${spec%/*}
+    proto=${spec##*/}
+    [[ "$proto" == "$2" ]] || continue
+    lo=${range%-*}
+    hi=${range#*-}
+    [[ "$lo" =~ ^[0-9]+$ && "$hi" =~ ^[0-9]+$ ]] || continue
+    if (($1 >= lo && $1 <= hi)); then return 0; fi
+  done
+  return 1
+}
+
+# usage: firewall_exposed_listeners "PUERTOS" -> lo que escucha ahora en la red
+# en un puerto que esos rangos dejan pasar, una linea por socket:
+# "udp [::]:5355 systemd-resolve" (? si el proceso no se ve sin root). Sale de
+# services_listeners (lib/services.sh); vacio sin kernel en marcha.
+firewall_exposed_listeners() {
+  local proto addr scope comm
+  has_runtime || return 0
+  while IFS=$'\t' read -r proto addr scope _ _ comm _; do
+    [[ "$scope" == red ]] || continue
+    firewall_ports_cover "${addr##*:}" "$proto" "$1" || continue
+    printf '%s %s %s\n' "$proto" "$addr" "${comm:-?}"
+  done < <(services_listeners) | sort -u
+}
+
+# usage: firewall_report_exposed "PUERTOS" -> detalle de lo que ya se alcanza
+# por esos puertos (nada si no hay nada escuchando o no hay kernel en marcha)
+firewall_report_exposed() {
+  local exposed line
+  exposed=$(firewall_exposed_listeners "$1")
+  if [[ -z "$exposed" ]]; then
+    has_runtime && report_detail 'ahora mismo ningun programa escucha en la red en esos puertos (pero el primero que lo haga quedara expuesto)'
+    return 0
+  fi
+  report_detail 'por esos puertos se llega ahora desde la red a:'
+  while IFS= read -r line; do report_detail '  %s' "$line"; done <<<"$exposed"
 }
 
 # usage: firewall_audit_service -> firewalld instalado, habilitado y en marcha
@@ -195,7 +261,7 @@ firewall_audit_service() {
   case "$state" in
     running) report_pass "firewalld en marcha (firewall-cmd --state: running)" ;;
     notrunning) report_fail "firewalld no responde ahora mismo (firewall-cmd --state): arrancalo con $(svc_hint firewalld)" ;;
-    *) report_skip "firewalld en marcha (firewall-cmd --state): con --root no hay daemon al que preguntar" ;;
+    *) report_skip "firewalld en marcha (firewall-cmd --state): con --root, o sin firewall-cmd (dentro de un contenedor), no hay daemon al que preguntar" ;;
   esac
 }
 
@@ -230,8 +296,12 @@ firewall_audit_zone() {
   else
     report_pass "zona por defecto $zone no abre ningun servicio"
   fi
-  if [[ -n "$ports" ]]; then
+  if [[ -n "$ports" && "$zone" == "$FIREWALL_ZONE_DESKTOP" ]]; then
+    report_fail "zona por defecto $zone, la de serie de Fedora Workstation, KDE, Silverblue y Kinoite: deja pasar $ports, asi que solo filtra los puertos 1-1024. Cualquier programa que escuche en la red por encima del 1024 (KDE Connect, LLMNR, servidores de desarrollo, juegos...) queda al alcance de cualquier red a la que te conectes, tambien una Wi-Fi publica. Pasa a public (solo ssh, mdns y dhcpv6-client): firewall-cmd --set-default-zone=public, y abre despues solo lo que uses (p. ej. firewall-cmd --permanent --zone=public --add-service=kdeconnect && firewall-cmd --reload)"
+    firewall_report_exposed "$ports"
+  elif [[ -n "$ports" ]]; then
     report_fail "zona por defecto $zone abre puertos enteros a cualquier red que llegue ($ports): quita cada uno con firewall-cmd --permanent --zone=$zone --remove-port=PUERTO/PROTO && firewall-cmd --reload"
+    firewall_report_exposed "$ports"
   else
     report_pass "zona por defecto $zone no abre puertos sueltos"
   fi
@@ -241,28 +311,36 @@ firewall_audit_zone() {
 }
 
 # usage: firewall_audit_active -> ninguna interfaz ni red de confianza: eso es
-# la zona trusted (o un target ACCEPT), es decir, sin cortafuegos en esa pata
+# la zona trusted (o un target ACCEPT), es decir, sin cortafuegos en esa pata.
+# Tampoco una zona activa que no es la de por defecto y abre puertos enteros:
+# una conexion de NetworkManager con su propia zona (connection.zone) sigue en
+# ella aunque cambie la zona por defecto
 firewall_audit_active() {
-  local zone kind value rec target bad=0 n=0 cmd
+  local zone kind value rec target ports default bad=0 n=0 cmd
   if ! firewall_live; then
-    report_skip "interfaces en cada zona: con --root no hay daemon al que preguntar"
+    report_skip "interfaces en cada zona: con --root, o sin firewall-cmd (dentro de un contenedor), no hay daemon al que preguntar"
     return 0
   fi
+  default=$(firewall_default_zone)
   while IFS='|' read -r zone kind value; do
     n=$((n + 1))
     rec=$(firewall_zone_data "$zone")
     target=$(cut -d'|' -f2 <<<"$rec")
+    ports=$(cut -d'|' -f4 <<<"$rec")
+    cmd='--change-interface=INTERFAZ'
+    [[ "$kind" == sources ]] && cmd='--change-source=ORIGEN'
     if [[ "$zone" == trusted || "$target" == ACCEPT ]]; then
-      cmd='--change-interface=INTERFAZ'
-      [[ "$kind" == sources ]] && cmd='--change-source=ORIGEN'
       report_fail "la zona $zone (todo se acepta) tiene $kind: $value; por ahi no filtra nada. Pasala a public: firewall-cmd --zone=public $cmd"
+      bad=1
+    elif [[ "$zone" != "$default" && -n "$ports" ]]; then
+      report_warn "la zona $zone abre puertos enteros ($ports) y tiene $kind: $value, aunque no es la zona por defecto: lo que escuche por ahi queda expuesto. Pasala a public (firewall-cmd --zone=public $cmd; si es una conexion de NetworkManager: nmcli connection modify CONEXION connection.zone public)"
       bad=1
     fi
   done < <(firewall_active_zones)
   if ((n == 0)); then
     report_info "ninguna interfaz esta en una zona de firewalld: sin red conectada, o NetworkManager no le asigno zona (nmcli connection show)"
   elif ((bad == 0)); then
-    report_pass "ninguna interfaz ni red esta en la zona trusted"
+    report_pass "ninguna interfaz ni red esta en la zona trusted ni en otra zona que abra puertos enteros"
   fi
 }
 
@@ -285,13 +363,21 @@ firewall_audit_settings() {
   fi
 }
 
-# usage: firewall_audit_ufw -> ufw y firewalld se pelean por las mismas cadenas
+# usage: firewall_audit_ufw -> ufw y firewalld se pelean por las mismas cadenas.
+# Fedora no trae ufw (esta en los repos, pero no en ninguna edicion): si lo hay
+# lo instalo alguien. Encendido (ENABLED=yes o ufw.service) es un WARN; solo
+# instalado y apagado, un INFO para quitarlo.
 firewall_audit_ufw() {
-  local conf enabled
+  local conf enabled remove
   conf=$(sysroot_path "$FIREWALL_UFW_CONF")
-  [[ -e "$conf" ]] || return 0
+  [[ -e "$conf" ]] || svc_exists "$FIREWALL_UFW_UNIT" || return 0
   enabled=$(shell_conf_get "$conf" ENABLED)
-  report_warn "hay restos de ufw (/etc/ufw/ufw.conf, ENABLED=${enabled:-<sin definir>}): ufw y firewalld escriben los dos en las mismas cadenas del kernel y el que recarga despues borra las reglas del otro, sin avisar. En Fedora ufw sobra: dnf remove ufw y borra /etc/ufw; deja firewalld como unico dueno (si de verdad quieres ufw, deshabilita firewalld primero)"
+  remove=$(pkg_remove_hint ufw)
+  if [[ "${enabled,,}" == yes ]] || svc_enabled "$FIREWALL_UFW_UNIT"; then
+    report_warn "hay restos de ufw (/etc/ufw/ufw.conf, ENABLED=${enabled:-<sin definir>}): ufw y firewalld escriben los dos en las mismas cadenas del kernel y el que recarga despues borra las reglas del otro, sin avisar. En Fedora ufw sobra: $remove y borra /etc/ufw; deja firewalld como unico dueno (si de verdad quieres ufw, deshabilita firewalld primero)"
+  else
+    report_info "ufw esta instalado pero apagado: Fedora usa firewalld y no lo necesita. Quitalo para que nadie lo encienda por error: $remove"
+  fi
 }
 
 # usage: firewall_docker_user_state -> que hay en la cadena DOCKER-USER:

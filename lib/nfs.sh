@@ -110,15 +110,42 @@ nfs_servers() {
   } | awk 'NF && !seen[$0]++'
 }
 
-# usage: nfs_firewall_hint -> el comando de firewalld que deja llegar los avisos
-# del servidor NFS (rpcbind, statd y lockd con los puertos fijos). Solo texto:
-# el cortafuegos lo aplica su modulo (fedsec audit --only firewall).
+# Zona de firewalld para los avisos del servidor NFS (nombre de 17 caracteres
+# como mucho: firewalld lo usa en las cadenas de nftables)
+readonly NFS_FIREWALL_ZONE=nfs-server
+
+# usage: nfs_firewall_hint -> las ordenes de firewalld que dejan llegar los
+# avisos del servidor NFS (rpcbind, statd y lockd con los puertos fijos), una
+# por linea. Solo texto: fedsec no toca el cortafuegos.
+# firewall-cmd no admite --add-service y --add-port en la misma llamada (van en
+# un grupo excluyente de argparse: "argument --add-port: not allowed with
+# argument --add-service"), asi que van en ordenes separadas. Si se conoce el
+# servidor, los puertos se abren solo a el: una zona propia con el servidor
+# como origen (lo que llega de un origen va a su zona, no a la de la interfaz)
 nfs_firewall_hint() {
+  local servers server sources='' ports zone=''
+  servers=$(nfs_servers)
+  ports=$(printf -- ' --add-port=%s/tcp --add-port=%s/udp' "$NFS_STATD_PORT" "$NFS_STATD_PORT" "$NFS_LOCKD_PORT" "$NFS_LOCKD_PORT")
+  if [[ -n "$servers" ]]; then
+    zone=" --zone=$NFS_FIREWALL_ZONE"
+    while read -r server; do sources+=" --add-source=$server"; done <<<"$servers"
+    printf 'firewall-cmd --permanent --new-zone=%s   (si ya existe, este paso da error y se sigue)\n' "$NFS_FIREWALL_ZONE"
+    printf 'firewall-cmd --permanent%s%s\n' "$zone" "$sources"
+  fi
+  printf 'firewall-cmd --permanent%s --add-service=rpc-bind\n' "$zone"
+  printf 'firewall-cmd --permanent%s%s\n' "$zone" "$ports"
+  printf 'firewall-cmd --reload\n'
+}
+
+# usage: nfs_firewall_note -> que hace nfs_firewall_hint (una linea)
+nfs_firewall_note() {
   local servers
   servers=$(nfs_servers | paste -sd' ' -)
-  printf 'firewall-cmd --permanent --add-service=rpc-bind --add-port=%s/tcp --add-port=%s/udp --add-port=%s/tcp --add-port=%s/udp%s' \
-    "$NFS_STATD_PORT" "$NFS_STATD_PORT" "$NFS_LOCKD_PORT" "$NFS_LOCKD_PORT" \
-    "${servers:+ (limitado a tu servidor NFS: $servers)}"
+  if [[ -n "$servers" ]]; then
+    printf 'abre esos puertos solo a tu servidor NFS (%s), en una zona propia (%s): lo que llegue de el ira a esa zona y no a la de tu interfaz' "$servers" "$NFS_FIREWALL_ZONE"
+  else
+    printf 'no se sabe cual es tu servidor NFS (no hay montajes NFS en /etc/fstab ni montados): estas ordenes abren los puertos en la zona por defecto, a cualquiera; con el servidor montado, fedsec audit --only nfs da las de una zona solo para el'
+  fi
 }
 
 # usage: nfs_in_use_reason -> por que hace falta rpcbind ("" si no se sabe): los
@@ -137,7 +164,7 @@ nfs_in_use_reason() {
 
 # usage: nfs_audit_ports -> statd y lockd con puerto fijo (y el que usa lockd ahora)
 nfs_audit_ports() {
-  local statd lockd now
+  local statd lockd now line
   statd=$(nfs_conf_get statd port)
   lockd=$(nfs_conf_get lockd port)
   if [[ -z "$statd" || -z "$lockd" ]]; then
@@ -145,7 +172,8 @@ nfs_audit_ports() {
     return 0
   fi
   report_pass "puertos fijos en $NFS_CONF: rpc.statd $statd, lockd $lockd"
-  report_info "abre solo esos puertos a tu servidor NFS: $(nfs_firewall_hint)"
+  report_info "para que el servidor pueda avisar de bloqueos y reinicios, $(nfs_firewall_note):"
+  while IFS= read -r line; do report_detail '  %s' "$line"; done < <(nfs_firewall_hint)
   if has_runtime && [[ -r "$FEDSEC_PROC_SYS/fs/nfs/nlm_tcpport" ]]; then
     read -r now <"$FEDSEC_PROC_SYS/fs/nfs/nlm_tcpport" || now=''
     if [[ -n "$now" && "$now" != 0 && "$now" != "$lockd" ]]; then

@@ -1,0 +1,5 @@
+# Falsos positivos revisados: datos inventados de los tests, no credenciales.
+# test_boot.sh: hash GRUB2 de ejemplo para grub2-setpassword (user.cfg falso)
+c0f587cef22b8b2711953e8887ef290e5b257cb2:tests/test_boot.sh:generic-api-key:51
+# test_host_audits.sh: auth de Docker de ejemplo (base64 de usuario:clave, registro.example)
+c0f587cef22b8b2711953e8887ef290e5b257cb2:tests/test_host_audits.sh:generic-api-key:209

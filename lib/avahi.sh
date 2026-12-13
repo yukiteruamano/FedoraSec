@@ -73,7 +73,7 @@ avahi_audit() {
     report_skip "avahi-daemon no esta instalado"
     return 0
   fi
-  if ! svc_enabled "$AVAHI_UNIT"; then
+  if ! svc_enabled_any "$AVAHI_UNIT"; then
     report_pass "$AVAHI_UNIT no arranca con el sistema: el equipo no responde ni se anuncia por mDNS"
     return 0
   fi

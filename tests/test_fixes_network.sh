@@ -1,23 +1,10 @@
 # shellcheck shell=bash
-# Tests de las correcciones de la revision del 2026-12-11, grupo B (dns, ufw, nfs, services, docker, containers).
+# Tests de las correcciones de la revision del 2026-12-11, grupo B (dns, nfs, services, docker, containers).
 # Lo carga run.sh. Funciones: test_fx_network_*
 
 # usage: fx_network_container CAPS SECOPT CGROUPNS -> linea de CONTAINERS_FORMAT
 fx_network_container() {
   printf '/c|false|bridge||%s|%s|1000||127.0.0.1:8080/80/tcp |private|||%s||536870912|100\n' "$1" "$2" "$3"
-}
-
-# usage: fx_network_ufw_rules ROOT TUPLA... -> user.rules con esas tuplas
-fx_network_ufw_rules() {
-  local root=$1
-  shift
-  mkdir -p "$root/etc/ufw"
-  printf 'ENABLED=yes\n' >"$root/etc/ufw/ufw.conf"
-  {
-    printf '*filter\n### RULES ###\n'
-    printf '### tuple ### %s\n' "$@"
-    printf '### END RULES ###\nCOMMIT\n'
-  } >"$root/etc/ufw/user.rules"
 }
 
 test_fx_network_cap_prefix() {

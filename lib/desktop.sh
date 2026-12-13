@@ -45,15 +45,31 @@ desktop_chromium_installed() {
   return 1
 }
 
-# usage: desktop_firefox_installed -> 0 si el Firefox del sistema (el RPM de
-# Fedora) esta. El de Flatpak no tiene binario en el equipo y sus politicas las
-# audita flatpak_audit_firefox.
-desktop_firefox_installed() {
+# Firefox y Thunderbird del sistema: el RPM de Fedora (/usr/lib64), el del
+# repositorio de Mozilla (/usr/lib) o el tarball en /opt. Todos leen las
+# politicas de /etc/<app>/policies/policies.json en Linux. Los de Flatpak no
+# tienen binario en el equipo: los audita lib/flatpakpol.sh.
+readonly DESKTOP_FIREFOX_BINS='/usr/lib64/firefox/firefox /usr/lib/firefox/firefox /usr/bin/firefox /opt/firefox/firefox'
+readonly DESKTOP_THUNDERBIRD_BINS='/usr/lib64/thunderbird/thunderbird /usr/lib/thunderbird/thunderbird /usr/bin/thunderbird /opt/thunderbird/thunderbird'
+readonly DESKTOP_THUNDERBIRD_POLICY=/etc/thunderbird/policies/policies.json
+
+# usage: desktop_any_executable "RUTAS" -> 0 si alguna es un ejecutable
+desktop_any_executable() {
   local bin
-  for bin in /usr/lib64/firefox/firefox /usr/lib/firefox/firefox /usr/bin/firefox; do
+  for bin in $1; do
     [[ ! -x "$(sysroot_path "$bin")" ]] || return 0
   done
   return 1
+}
+
+# usage: desktop_firefox_installed -> 0 si hay un Firefox del sistema
+desktop_firefox_installed() {
+  desktop_any_executable "$DESKTOP_FIREFOX_BINS"
+}
+
+# usage: desktop_thunderbird_installed -> 0 si hay un Thunderbird del sistema
+desktop_thunderbird_installed() {
+  desktop_any_executable "$DESKTOP_THUNDERBIRD_BINS"
 }
 
 # usage: desktop_chromium_missing DESTINO -> motivo si el navegador de DESTINO
@@ -416,6 +432,54 @@ desktop_firefox_missing_policies() {
   printf '%s\n' "$missing"
 }
 
+# usage: desktop_thunderbird_missing_policies FICHERO -> lo que le falta a ese
+# policies.json de Thunderbird; vacio si nada. Thunderbird no tiene
+# HttpsOnlyMode ni las de IA de Firefox: TLS 1.2 como minimo, DNS del sistema
+# (DNSOverHTTPS, desde Thunderbird 91), sin telemetria y extensiones solo de
+# addons.thunderbird.net
+desktop_thunderbird_missing_policies() {
+  local json missing=''
+  json=$(desktop_json_flat "$1")
+  [[ "$json" =~ \"SSLVersionMin\":\"tls1\.[23]\" ]] || missing+=' SSLVersionMin=tls1.2'
+  [[ "$json" =~ \"DNSOverHTTPS\":\{[^}]*\"Enabled\":false ]] || missing+=' DNSOverHTTPS.Enabled=false'
+  [[ "$json" == *'"DisableTelemetry":true'* ]] || missing+=' DisableTelemetry=true'
+  [[ "$json" == *'"install_sources":'* ]] || missing+=' ExtensionSettings.install_sources'
+  printf '%s\n' "$missing"
+}
+
+# usage: desktop_thunderbird_report NOMBRE FICHERO_MOSTRADO FICHERO -> PASS o
+# WARN segun lo que le falta a FICHERO (que puede no existir)
+desktop_thunderbird_report() {
+  local name=$1 shown=$2 file=$3 missing
+  if [[ ! -r "$file" ]]; then
+    report_warn "$name sin politicas ($shown): acepta TLS 1.0/1.1, manda telemetria y deja instalar extensiones de cualquier sitio (fedsec install --apply mozilla)"
+    return 0
+  fi
+  missing=$(desktop_thunderbird_missing_policies "$file")
+  if [[ -n "$missing" ]]; then
+    report_warn "$name: a $shown le falta:$missing (fedsec diff mozilla)"
+  else
+    report_pass "$name: TLS 1.2 como minimo, DNS del sistema, sin telemetria y extensiones solo de addons.thunderbird.net"
+  fi
+}
+
+# usage: desktop_audit_thunderbird -> politicas de fedsec en el Thunderbird del
+# sistema (lee /etc/thunderbird/policies/policies.json)
+desktop_audit_thunderbird() {
+  desktop_thunderbird_installed || return 0
+  desktop_thunderbird_report Thunderbird "$DESKTOP_THUNDERBIRD_POLICY" "$(sysroot_path "$DESKTOP_THUNDERBIRD_POLICY")"
+}
+
+# usage: desktop_audit_mozilla_presence -> INFO si no hay ni Firefox ni
+# Thunderbird, ni del sistema ni de Flatpak (como con Chromium: no se inventa
+# un aviso de un programa que no esta)
+desktop_audit_mozilla_presence() {
+  if desktop_firefox_installed || desktop_thunderbird_installed; then return 0; fi
+  flatpak_installed "$FLATPAK_FIREFOX" && return 0
+  [[ -z "$(flatpak_thunderbird_ids)" ]] || return 0
+  report_info "sin Firefox ni Thunderbird instalados (ni RPM, ni repositorio de Mozilla, ni /opt, ni Flatpak): no hay politicas de Mozilla que auditar"
+}
+
 # Lo que fedsec pone a Chrome, Chromium y Brave: "politica|valor en JSON"
 readonly DESKTOP_CHROMIUM_POLICIES=(
   'HttpsOnlyMode|"force_enabled"'
@@ -531,8 +595,11 @@ desktop_audit() {
   flatpak_audit_overrides
   flatpak_audit_selinux
   desktop_audit_firefox
+  desktop_audit_thunderbird
   desktop_audit_chromium
   flatpak_audit_firefox
+  flatpak_audit_thunderbird
   flatpak_audit_chromium
+  desktop_audit_mozilla_presence
   desktop_audit_agent
 }

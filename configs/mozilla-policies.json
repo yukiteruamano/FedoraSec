@@ -1,6 +1,17 @@
 {
   "policies": {
     "SSLVersionMin": "tls1.2",
+    "DNSOverHTTPS": {
+      "Enabled": false,
+      "Locked": true
+    },
+    "DisableTelemetry": true,
+    "ExtensionSettings": {
+      "*": {
+        "installation_mode": "allowed",
+        "install_sources": ["https://addons.thunderbird.net/*"]
+      }
+    },
     "Preferences": {
       "security.tls.version.enable-deprecated": {
         "Value": false,

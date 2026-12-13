@@ -1,0 +1,22 @@
+# fedsec-podman-prune.timer - instalado por "fedsec install podman-prune" en
+# /etc/systemd/system y en /etc/systemd/user. Dispara fedsec-podman-prune.service
+# una vez por semana; Persistent=true: si el equipo estaba apagado, al arrancar
+# (o al entrar el usuario).
+#
+# Activar (fedsec no lo activa solo):
+#   systemctl enable --now fedsec-podman-prune.timer        las imagenes de root
+#   systemctl --global enable fedsec-podman-prune.timer     las de cada usuario,
+#                                                           desde su proxima sesion
+#   systemctl --user enable --now fedsec-podman-prune.timer la tuya, ya
+
+[Unit]
+Description=fedsec: limpieza semanal de imagenes de podman
+Documentation=man:systemd.timer(5)
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

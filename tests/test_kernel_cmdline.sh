@@ -3,6 +3,12 @@
 # el /proc es falso, la variante se fuerza con FEDSEC_VARIANT y la config del
 # kernel se carga a mano.
 
+# Los tests no preguntan nunca al rpm-ostree ni al grubby del equipo que los
+# ejecuta: el proximo arranque sale de CMDLINE_TEST_NEXT. La funcion de verdad
+# se guarda como cmdline_real_next_boot para probar que con --root no hace nada.
+eval "$(declare -f kargs_next_boot | sed '1s/^kargs_next_boot/cmdline_real_next_boot/')"
+kargs_next_boot() { printf '%s\n' "${CMDLINE_TEST_NEXT:-}"; }
+
 # usage: cmdline_fake PROC_DIR CMDLINE [KCONFIG_FILE]
 # Prepara un /proc falso con esa linea de arranque y, si se pide, carga la
 # config indicada (sin cpuinfo no se pide intel_iommu: CPU AMD).
@@ -77,10 +83,48 @@ test_cmdline_atomic_says_reboot() {
   cmdline_fake "$dir/proc" "ro" "$WORK/cmd-atomic.k"
   out=$(FEDSEC_PROC="$dir/proc" FEDSEC_VARIANT=fedora-atomic cmdline_audit)
   assert_contains "cmdline: en atomica lo aplica rpm-ostree" "con rpm-ostree kargs" "$out"
-  assert_contains "cmdline: en atomica hay que reiniciar" "no surten efecto hasta reiniciar" "$out"
+  assert_contains "cmdline: en atomica, la orden para elegir" \
+    "rpm-ostree kargs --append-if-missing=init_on_free=1 --append-if-missing=page_alloc.shuffle=1" "$out"
+  assert_contains "cmdline: en atomica, como quitarlos" "rpm-ostree kargs --delete-if-present=init_on_free=1" "$out"
+  assert_contains "cmdline: hay que reiniciar" "aplican al reiniciar" "$out"
+  assert_contains "cmdline: en atomica no se pierden al actualizar" "NO hay que volver a ponerlos tras cada actualizacion" "$out"
+  assert_contains "cmdline: en atomica, cuando se pierden" "rpm-ostree rollback" "$out"
   out=$(FEDSEC_PROC="$dir/proc" FEDSEC_VARIANT=fedora cmdline_audit)
-  assert_contains "cmdline: en Fedora normal lo aplica grubby" "con grubby a todas las entradas" "$out"
-  assert_eq "cmdline: en Fedora normal no se habla de reiniciar" 0 "$(grep -c 'reiniciar' <<<"$out" || true)"
+  assert_contains "cmdline: en Fedora normal lo aplica grubby" "con grubby" "$out"
+  assert_contains "cmdline: en Fedora normal, la orden para elegir" \
+    'grubby --update-kernel=ALL --args="init_on_free=1 page_alloc.shuffle=1' "$out"
+  assert_contains "cmdline: en Fedora normal, los kernels nuevos" "/etc/kernel/cmdline" "$out"
+  assert_eq "cmdline: en Fedora normal no se habla de rpm-ostree" 0 "$(grep -c 'rpm-ostree' <<<"$out" || true)"
+}
+
+test_cmdline_explains_each_param() {
+  local dir="$WORK/cmd-help" out entry param missing=''
+  cmdline_fedora_kconfig "$WORK/cmd-help.k"
+  cmdline_fake "$dir/proc" "ro" "$WORK/cmd-help.k"
+  out=$(FEDSEC_PROC="$dir/proc" cmdline_audit)
+  assert_contains "cmdline: dice que hace init_on_free" "init_on_free=1: borra la memoria al liberarla" "$out"
+  assert_contains "cmdline: avisa de lo que rompe debugfs=off" "debugfs=off: cierra debugfs" "$out"
+  assert_eq "cmdline: solo explica los que faltan" 0 "$(grep -c 'init_on_alloc=1: ' <<<"$out" || true)"
+  for entry in "${SYSTEM_CMDLINE_PARAMS[@]}" "$SYSTEM_CMDLINE_INTEL"; do
+    param=${entry%%|*}
+    [[ -n "${CMDLINE_HELP[$param]:-}" ]] || missing+=" $param"
+  done
+  assert_eq "cmdline: cada parametro tiene su descripcion" "" "$missing"
+}
+
+test_cmdline_waiting_for_reboot() {
+  local dir="$WORK/cmd-wait" out
+  cmdline_fedora_kconfig "$WORK/cmd-wait.k"
+  cmdline_fake "$dir/proc" "ro" "$WORK/cmd-wait.k"
+  out=$(CMDLINE_TEST_NEXT="ro init_on_free=1 vsyscall=none" FEDSEC_PROC="$dir/proc" cmdline_audit)
+  assert_contains "cmdline: puesto para el proximo arranque => INFO" \
+    "[INFO] puestos para el proximo arranque, falta reiniciar: init_on_free=1 vsyscall=none" "$out"
+  assert_eq "cmdline: lo que espera al reinicio no es WARN" 0 "$(grep -cE 'falta (init_on_free|vsyscall)' <<<"$out" || true)"
+  assert_contains "cmdline: lo demas sigue faltando" "falta(n) 3: page_alloc.shuffle=1 debugfs=off iommu.strict=1" "$out"
+  assert_eq "cmdline: no se vuelve a pedir lo que ya esta puesto" "page_alloc.shuffle=1 debugfs=off iommu.strict=1" \
+    "$(CMDLINE_TEST_NEXT="ro init_on_free=1 vsyscall=none" FEDSEC_PROC="$dir/proc" cmdline_pending | xargs)"
+  assert_eq "cmdline: con --root no se pregunta por el proximo arranque" "" \
+    "$(FEDSEC_SYSROOT="$WORK" cmdline_real_next_boot)"
 }
 
 test_cmdline_section_skipped_with_root() {

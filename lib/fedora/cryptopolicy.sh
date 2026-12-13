@@ -35,9 +35,27 @@ readonly CRYPTO_KEY_BACKENDS=(opensslcnf gnutls nss opensshserver)
 # Variables que redirigen TLS a otra CA o a otro openssl.cnf. Los valores
 # legitimOS son rutas de /etc/pki (ca-trust extrae a /etc/pki/tls/certs).
 readonly CRYPTO_ENV_VARS=(OPENSSL_CONF SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE GIT_SSL_CAINFO)
-# Subpoliticas que aflojan lo que la politica base aprieta (compatibilidad AD:
-# vuelven RC4, 3DES y CBC-SHA1)
-readonly CRYPTO_LAX_SUBPOLICIES=(AD-SUPPORT)
+# Subpoliticas que aflojan lo que la politica base aprieta (AD-SUPPORT: RC4 y
+# MD5 en Kerberos; SHA1: firmas SHA-1 en TLS y certificados; NO-ENFORCE-EMS:
+# TLS 1.2 sin Extended Master Secret)
+readonly CRYPTO_LAX_SUBPOLICIES=(AD-SUPPORT SHA1 NO-ENFORCE-EMS)
+
+# Que hace cada politica y subpolitica, y que rompe. Comprobado en
+# crypto-policies de Fedora 45 (policies/*.pol, policies/modules/*.pmod y los
+# generadores de python/policygenerators). Se combinan con dos puntos:
+# DEFAULT:NO-SHA1:NO-HMAC-SHA1.
+declare -A CRYPTO_HELP=(
+  [DEFAULT]='lo de serie: TLS 1.2 y 1.3, RSA y DH de 2048 bits como minimo, sin firmas SHA-1 en TLS ni en certificados; SHA-1 queda en HMAC (suites CBC-SHA1, hmac-sha1 de SSH), DNSSEC, firmas de RPM antiguos, PKCS#12 importados y S/MIME'
+  [FUTURE]='mas estricta: RSA y DH de 3072 bits, solo AES-256 y ChaCha20 en TLS, sin RSA estatico, sin CBC en SSH y sin SHA-1 en ningun sitio. Rompe certificados RSA de 2048 bits (NAS, routers, webs de tu red) y servidores viejos'
+  [NO-SHA1]='quita SHA-1 de hashes y firmas en todo: DNSSEC, firmas de paquetes RPM, PKCS#12 y S/MIME. Puede romper repositorios de terceros firmados con claves viejas (DSA/SHA-1), zonas DNSSEC firmadas con SHA-1 (se validan como inseguras) e importar .p12 antiguos'
+  [NO-HMAC-SHA1]='quita HMAC-SHA1: desaparecen las suites TLS CBC-SHA1 (ECDHE-RSA-AES128-SHA...) y hmac-sha1 de SSH. Rompe servidores y equipos que solo ofrecen esas suites (firmware viejo, SSH muy antiguos)'
+  [LEGACY]='compatibilidad con equipos viejos: vuelven SHA-1 en firmas y suites CBC antiguas. Solo de forma temporal'
+  [AD-SUPPORT]='vuelven RC4 y MD5 en Kerberos, para dominios Active Directory antiguos'
+  [SHA1]='vuelve a admitir firmas SHA-1 en TLS y en certificados (lo contrario de NO-SHA1)'
+  [NO-ENFORCE-EMS]='admite TLS 1.2 sin Extended Master Secret (solo cambia algo con FIPS)'
+  [FIPS]='solo algoritmos aprobados por FIPS 140; se activa con fips-mode-setup o en la instalacion, no solo con update-crypto-policies'
+)
+readonly CRYPTO_HELP
 # Suites que ningun perfil de Fedora (ni LEGACY) admite nunca
 readonly CRYPTO_WEAK_SUITES='RC4|3DES|DES|NULL|EXP|MD5|RC2|IDEA|SEED'
 
@@ -73,6 +91,76 @@ crypto_policy_installed() {
 crypto_policy_base() {
   local name=${1%%:*}
   printf '%s\n' "${name^^}"
+}
+
+# usage: crypto_has_sub NOMBRE SUBPOLITICA -> 0 si la politica la lleva
+crypto_has_sub() {
+  local subs=${1#*:}
+  [[ "$1" == *:* ]] || return 1
+  [[ ":${subs^^}:" == *":${2^^}:"* ]]
+}
+
+# usage: crypto_without_lax NOMBRE -> ":SUB:SUB" con las subpoliticas de
+# NOMBRE que no aflojan nada (vacio si no queda ninguna)
+crypto_without_lax() {
+  local part sub out=''
+  local -a parts=()
+  [[ "$1" == *:* ]] || return 0
+  IFS=: read -ra parts <<<"${1#*:}"
+  for part in "${parts[@]}"; do
+    for sub in "${CRYPTO_LAX_SUBPOLICIES[@]}"; do
+      [[ "${part^^}" != "$sub" ]] || continue 2
+    done
+    out+=":$part"
+  done
+  printf '%s' "$out"
+}
+
+# usage: crypto_describe NOMBRE ->"PARTE: que hace" de la base y de cada
+# subpolitica de NOMBRE
+crypto_describe() {
+  local part
+  local -a parts=()
+  IFS=: read -ra parts <<<"${1^^}"
+  for part in "${parts[@]}"; do
+    printf '%s: %s\n' "$part" "${CRYPTO_HELP[$part]:-politica o modulo propio (mira /etc/crypto-policies/policies)}"
+  done
+}
+
+# usage: crypto_guide NOMBRE -> INFO con las opciones utiles a partir de la
+# politica actual y las ordenes para ponerlas, comprobarlas y deshacerlas
+crypto_guide() {
+  local name=$1 base keep line nosha1='' cbc=''
+  base=$(crypto_policy_base "$name")
+  # las propuestas parten de lo que ya hay (menos lo que afloja), nunca de
+  # menos: con DEFAULT:NO-SHA1 no se propone volver a DEFAULT
+  if [[ "$base" == DEFAULT || "$base" == FUTURE ]]; then
+    keep=$base$(crypto_without_lax "$name")
+  else
+    base=DEFAULT keep=DEFAULT
+  fi
+  if [[ "$base" != FUTURE ]]; then
+    crypto_has_sub "$name" NO-SHA1 || nosha1=$keep:NO-SHA1
+    crypto_has_sub "$name" NO-HMAC-SHA1 || cbc=${nosha1:-$keep}:NO-HMAC-SHA1
+  fi
+  report_info "que hace la politica actual:"
+  while IFS= read -r line; do report_detail '%s' "$line"; done < <(crypto_describe "$name")
+  report_info "para endurecerla (se combinan con dos puntos; elige segun lo que uses):"
+  if [[ "$base" != FUTURE ]]; then
+    crypto_has_sub "$name" NO-SHA1 || report_detail 'NO-SHA1: %s' "${CRYPTO_HELP[NO-SHA1]}"
+    crypto_has_sub "$name" NO-HMAC-SHA1 || report_detail 'NO-HMAC-SHA1: %s' "${CRYPTO_HELP[NO-HMAC-SHA1]}"
+    report_detail 'FUTURE: %s' "${CRYPTO_HELP[FUTURE]}"
+  else
+    report_detail 'FUTURE ya quita SHA-1 y CBC-SHA1; no hay nada mas estricto de serie salvo FIPS'
+  fi
+  report_info "ordenes (como root; la politica vive en /etc, tambien en Silverblue y Kinoite, y aguanta las actualizaciones):"
+  if [[ -n "$nosha1" ]]; then
+    report_detail 'quitar SHA-1:   update-crypto-policies --set %s   (o: fedsec install --apply --crypto-policy %s crypto, que comprueba OpenSSL y sshd)' "$nosha1" "$nosha1"
+  fi
+  [[ -z "$cbc" ]] || report_detail 'y CBC-SHA1:     update-crypto-policies --set %s' "$cbc"
+  report_detail 'ver la actual:  update-crypto-policies --show'
+  report_detail 'volver atras:   update-crypto-policies --set %s' "${name:-DEFAULT}"
+  report_detail 'entra al reiniciar (o al reiniciar cada programa: sshd, el navegador, dnf la coge en la siguiente orden)'
 }
 
 # usage: crypto_policy_strict NOMBRE -> 0 si es DEFAULT o mas estricta
@@ -240,7 +328,7 @@ crypto_openssl_audit() {
     if [[ "$base" == FUTURE || "$base" == FIPS ]]; then
       report_warn "la politica $base no deberia ofrecer suites CBC-SHA1 y ofrece: $cbc"
     else
-      report_info "quedan suites CBC-SHA1 ($cbc): es el compromiso de DEFAULT; FUTURE las quita"
+      report_info "quedan suites CBC-SHA1 ($cbc): es el compromiso de DEFAULT; las quitan la subpolitica NO-HMAC-SHA1 (DEFAULT:NO-HMAC-SHA1) o FUTURE"
     fi
   fi
 }
@@ -288,7 +376,10 @@ crypto_audit() {
   elif [[ "$base" == LEGACY ]]; then
     report_warn "politica del sistema: $name (LEGACY admite TLS 1.0/1.1, 3DES y suites CBC antiguas): update-crypto-policies --set DEFAULT"
   elif [[ "$base" == DEFAULT || "$base" == FUTURE || "$base" == FIPS ]]; then
-    report_warn "politica del sistema: $name (${CRYPTO_LAX_SUBPOLICIES[*]} afloja la base y devuelve RC4, 3DES y CBC-SHA1): update-crypto-policies --set $base"
+    for lax in "${CRYPTO_LAX_SUBPOLICIES[@]}"; do
+      crypto_has_sub "$name" "$lax" || continue
+      report_warn "politica del sistema: $name ($lax afloja la base: ${CRYPTO_HELP[$lax]}): quitala con update-crypto-policies --set ${name%%:*}$(crypto_without_lax "$name")"
+    done
   else
     report_warn "politica del sistema: $name (no es DEFAULT ni mas estricta): update-crypto-policies --set DEFAULT"
   fi
@@ -346,7 +437,8 @@ crypto_audit() {
     report_skip "--root: openssl, trust y update-crypto-policies solo se prueban en el sistema en marcha; aqui se revisan los ficheros"
   fi
 
-  report_info "nada que anadir en $CRYPTO_DIR/local.d: el back-end de OpenSSL ya fija TLS 1.2-1.3, SECLEVEL=2 y firmas modernas, y lo ahi anadido cae al final del fichero generado (dentro de [evp_properties])"
+  crypto_guide "$name"
+  report_info "nada que anadir en $CRYPTO_DIR/local.d:el back-end de OpenSSL ya fija TLS 1.2-1.3, SECLEVEL=2 y firmas modernas, y lo ahi anadido cae al final del fichero generado (dentro de [evp_properties])"
 }
 
 # usage: crypto_apply [--apply] [POLITICA] -> NO cambia la politica por su
@@ -354,7 +446,7 @@ crypto_audit() {
 # (FUTURE por defecto) y que puede romper. Con --apply la cambia y comprueba
 # que OpenSSL sigue cargando y sshd sigue validando.
 crypto_apply() {
-  local apply=0 policy=FUTURE name sshd_ok=0 reason
+  local apply=0 policy=FUTURE name sshd_ok=0 reason line
   while (($#)); do
     case "$1" in
       --apply) apply=1 ;;
@@ -370,18 +462,21 @@ crypto_apply() {
   fi
   log_info "politica actual: ${name:-ninguna}; fedsec no la cambia por su cuenta."
   log_info "propuesta: update-crypto-policies --set $policy"
+  while IFS= read -r line; do log_info "  - $line"; done < <(crypto_describe "$policy")
   if [[ "$(crypto_policy_base "$policy")" == FUTURE ]]; then
     log_info "  - FUTURE: SECLEVEL=3, RSA y DH de 3072 bits como minimo, sin intercambio"
     log_info "    RSA estatico, sin CBC y sin AES-128 en TLS 1.2"
     log_info "  - rompe certificados RSA de 2048 bits (NAS, routers, servicios de tu red),"
     log_info "    servidores y dispositivos viejos, VPN de OpenVPN antiguas y contenedores"
     log_info "    con imagenes antiguas (RHEL 7, Java 8)"
-    log_info "  - termino medio sin subir el tamano de clave: un submodulo en"
-    log_info "    $CRYPTO_DIR/policies/modules/ con 'key_exchange = -RSA' y"
-    log_info "    'mac = -HMAC-SHA1' (quita el RSA estatico y CBC-SHA1) y --set DEFAULT:SUBMODULO"
+    log_info "  - termino medio sin subir el tamano de clave: DEFAULT:NO-SHA1:NO-HMAC-SHA1"
+    log_info "    (de serie: sin SHA-1 ni CBC-SHA1). Para quitar tambien el RSA estatico,"
+    log_info "    un submodulo propio $CRYPTO_DIR/policies/modules/NO-RSAKX.pmod con"
+    log_info "    'key_exchange = -RSA' y --set DEFAULT:NO-SHA1:NO-HMAC-SHA1:NO-RSAKX"
   fi
   log_info "  comprueba antes 'fedsec audit --only crypto' y ten a mano la vuelta atras"
-  log_info "  (update-crypto-policies --set ${name:-DEFAULT})"
+  log_info "  (update-crypto-policies --set ${name:-DEFAULT}); entra al reiniciar (o al"
+  log_info "  reiniciar cada programa) y en Silverblue/Kinoite tambien aguanta las actualizaciones"
   if ((!apply)); then
     log_info "no se cambia nada. Para aplicarlo: fedsec install --apply --crypto-policy $policy crypto"
     return 0

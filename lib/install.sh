@@ -10,7 +10,7 @@
 #            demas se conserva
 
 readonly INSTALL_COMPONENTS=(sysctl mozilla chromium modprobe ssh ssh-client
-  sudoers docker auditd cron)
+  sudoers docker podman auditd cron)
 # Solo si se nombran: cambian como resuelve nombres el equipo (dns) o con que
 # MAC y direcciones IPv6 sale a la red (networkmanager), o a quien llega el
 # correo del sistema (postfix), los puertos de NFS (nfs) o en que interfaces
@@ -19,7 +19,8 @@ readonly INSTALL_COMPONENTS=(sysctl mozilla chromium modprobe ssh ssh-client
 # cmdline cambia los parametros de arranque (grubby/rpm-ostree; con cierto
 # hardware, iommu.strict o intel_iommu pueden impedir arrancar) y crypto la
 # politica del sistema (update-crypto-policies, con --crypto-policy).
-readonly INSTALL_OPTIONAL=(dns networkmanager postfix nfs avahi cmdline crypto)
+# podman-prune borra imagenes (las que no usa ningun contenedor): solo si se pide.
+readonly INSTALL_OPTIONAL=(dns networkmanager postfix nfs avahi podman-prune cmdline crypto)
 # Politica que aplica "install --apply --crypto-policy POLITICA crypto". Vacia:
 # crypto solo explica (nunca se cambia la politica sin nombrarla)
 INSTALL_CRYPTO_POLICY=
@@ -60,8 +61,10 @@ install_targets() {
     # Sin ficheros: aplican en caliente y su estado no se restaura desde configs/
     cmdline | crypto) return 0 ;;
     mozilla)
-      printf '%s %s %s %s\n' firefox-policies.json /etc/firefox/policies/policies.json 0644 keep=mozilla-policies.json,firefox-policies-v1.json,firefox-policies-v2.json \
-        mozilla-policies.json /etc/thunderbird/policies/policies.json 0644 keep
+      # keep=: lo que dejaba una version anterior de fedsec se sustituye (una
+      # muy antigua ponia el de Thunderbird tambien en Firefox)
+      printf '%s %s %s %s\n' firefox-policies.json /etc/firefox/policies/policies.json 0644 keep=mozilla-policies.json,mozilla-policies-v1.json,firefox-policies-v1.json,firefox-policies-v2.json \
+        mozilla-policies.json /etc/thunderbird/policies/policies.json 0644 keep=mozilla-policies-v1.json
       flatpak_policy_targets mozilla
       ;;
     chromium)
@@ -102,6 +105,15 @@ install_targets() {
       printf '%s %s %s %s\n' @ssh_client_edit_main /etc/ssh/ssh_config - existing
       ;;
     docker) printf '%s %s %s %s\n' docker-daemon.json /etc/docker/daemon.json 0644 keep ;;
+    # tope de los logs en fichero (los del journal ya los acota journald)
+    podman) printf '%s %s %s\n' podman-fedsec.conf "$PODMAN_FEDSEC_CONF" 0644 ;;
+    # la misma unidad para root (system) y para cada usuario (user)
+    podman-prune)
+      printf '%s %s %s\n' "$PODMAN_PRUNE.service" "$PODMAN_SYSTEM_UNITS/$PODMAN_PRUNE.service" 0644 \
+        "$PODMAN_PRUNE.timer" "$PODMAN_SYSTEM_UNITS/$PODMAN_PRUNE.timer" 0644 \
+        "$PODMAN_PRUNE.service" "$PODMAN_USER_UNITS/$PODMAN_PRUNE.service" 0644 \
+        "$PODMAN_PRUNE.timer" "$PODMAN_USER_UNITS/$PODMAN_PRUNE.timer" 0644
+      ;;
     *) return 1 ;;
   esac
 }
@@ -120,14 +132,20 @@ install_target_missing() {
       ;;
     crypto) crypto_policy_installed || printf 'crypto-policies no esta instalado\n' ;;
     mozilla)
-      [[ "$2" != "$FLATPAK_EXT_DIR"/* ]] || return 0 # Firefox de Flatpak: solo se lista si esta
+      [[ "$2" != "$FLATPAK_EXT_DIR"/* ]] || return 0 # los de Flatpak: solo se listan si estan
       app=${2#/etc/}
       app=${app%%/*}
+      # el binario (RPM, repo de Mozilla o /opt) o, si no, su directorio de /etc
+      case "$app" in
+        firefox) desktop_firefox_installed && return 0 ;;
+        thunderbird) desktop_thunderbird_installed && return 0 ;;
+      esac
       [[ -e $(sysroot_path "/etc/$app") ]] || printf '%s no esta instalado\n' "$app"
       ;;
     ssh) [[ -e $(sysroot_path /etc/ssh/sshd_config) ]] || printf 'no existe /etc/ssh/sshd_config (sshd no instalado)\n' ;;
     ssh-client) [[ -e $(sysroot_path /etc/ssh/ssh_config) ]] || printf 'no existe /etc/ssh/ssh_config (OpenSSH no instalado)\n' ;;
     docker) docker_detected || printf 'Docker no esta instalado\n' ;;
+    podman | podman-prune) podman_installed || printf 'podman no esta instalado\n' ;;
     chromium) desktop_chromium_missing "$2" ;;
     sudoers) [[ -e $(sysroot_path /etc/sudoers) ]] || printf 'sudo no esta instalado (sin /etc/sudoers)\n' ;;
     auditd) logging_auditd_installed || printf 'auditd no esta instalado (dnf5 install audit)\n' ;;
@@ -321,13 +339,22 @@ install_apply() {
     cron) log_info "  cada semana: informe en /var/log/fedsec.log; si hay FAIL o avisos nuevos, aviso en el journal (logger -t fedsec) y correo a root si hay MTA. Pruebalo ya con: systemctl start fedsec-audit.service (o /etc/cron.weekly/fedsec con cronie)" ;;
     dns) log_info "  el drop-in ya esta instalado: systemctl restart systemd-resolved. Comprueba con resolvectl status que cada enlace tiene DNSSEC y DoT. /etc/resolv.conf debe seguir siendo el enlace a ../run/systemd/resolve/stub-resolv.conf (nameserver 127.0.0.53)" ;;
     postfix) postfix_apply ;;
-    nfs) log_info "  aplica con los NFS desmontados: systemctl restart rpc-statd (o al reiniciar). Para que el servidor pueda avisar de bloqueos y reinicios, abrele solo a el los puertos: $(nfs_firewall_hint)" ;;
+    nfs)
+      log_info "  aplica con los NFS desmontados: systemctl restart rpc-statd (o al reiniciar). Para que el servidor pueda avisar de bloqueos y reinicios, $(nfs_firewall_note):"
+      nfs_firewall_hint | sed 's/^/      /'
+      ;;
     avahi) log_info "  aplica con systemctl restart avahi-daemon. Revisa allow-interfaces en $AVAHI_CONF: si cambias de tarjeta de red (o de nombre de interfaz), ponla ahi" ;;
     networkmanager) log_info "  aplica al reconectar cada red (nmcli connection up RED) o con systemctl restart NetworkManager. La MAC Wi-Fi cambia: rehaz las reservas DHCP o filtros por MAC del router" ;;
     ssh) log_info "  sshd validado; aplica con: systemctl reload sshd (con otra sesion abierta)" ;;
     ssh-client) log_info "  cliente ssh validado; aplica a las conexiones nuevas (tu ~/.ssh/config sigue mandando)" ;;
     docker) log_info "  aplica con: systemctl restart docker (para los contenedores). Los ya creados conservan su -p: recrealos (docker compose up -d --force-recreate). Recuerda que un -p publicado se salta firewalld" ;;
     modprobe) log_info "  los bloqueos aplican a cargas futuras; lsmod para ver lo ya cargado" ;;
+    podman) log_info "  aplica a los contenedores que se creen a partir de ahora (los que ya existen conservan su tope: recrealos). Solo cuenta para los logs en fichero (k8s-file); los del journal, lo de serie en Fedora, los acota journald (SystemMaxUse)" ;;
+    podman-prune)
+      log_info "  instalado, pero fedsec no lo activa. Para activarlo:"
+      podman_prune_enable_hint | sed 's/^/    /' | while IFS= read -r line; do log_info "$line"; done
+      log_info "  cada semana borra las imagenes sin etiqueta y las que no usa ningun contenedor con mas de 30 dias; no toca contenedores (tampoco los toolbox parados) ni volumenes. Pruebalo: systemctl start $PODMAN_PRUNE.service; journalctl -u $PODMAN_PRUNE"
+      ;;
   esac
 }
 

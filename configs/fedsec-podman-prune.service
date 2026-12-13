@@ -1,0 +1,36 @@
+# fedsec-podman-prune.service - instalado por "fedsec install podman-prune" en
+# /etc/systemd/system (las imagenes de root, /var/lib/containers) y en
+# /etc/systemd/user (las de cada usuario, ~/.local/share/containers: toolbox,
+# distrobox, podman sin root). Lo dispara fedsec-podman-prune.timer.
+#
+# Podman no tiene un tope de espacio para las imagenes: cada "podman pull" o
+# "podman build" deja la version anterior en el disco. Esto las borra:
+#   1. las colgantes (<none>, sin etiqueta: versiones anteriores y restos de
+#      builds), siempre;
+#   2. las que no usa ningun contenedor, si se crearon hace mas de
+#      FEDSEC_PODMAN_KEEP (30 dias de serie).
+# Un contenedor parado tambien "usa" su imagen: los de toolbox y distrobox y
+# sus imagenes no se tocan. NUNCA se usa "podman system prune": borraria los
+# contenedores parados (tus toolbox) y las redes.
+#
+# Otro plazo, sin tocar este fichero:
+#   systemctl edit fedsec-podman-prune.service          (el de root)
+#   systemctl --user edit fedsec-podman-prune.service   (el tuyo)
+# con
+#   [Service]
+#   Environment=FEDSEC_PODMAN_KEEP=168h
+# Lo que ha borrado: journalctl -u fedsec-podman-prune (--user-unit, el tuyo).
+
+[Unit]
+Description=fedsec: borra las imagenes de podman que no usa ningun contenedor
+Documentation=man:podman-image-prune(1)
+ConditionPathExists=/usr/bin/podman
+
+[Service]
+Type=oneshot
+Environment=FEDSEC_PODMAN_KEEP=720h
+ExecStart=/usr/bin/podman image prune --force
+ExecStart=/usr/bin/podman image prune --all --force --filter until=${FEDSEC_PODMAN_KEEP}
+# que no se note: sin prisa de CPU ni de disco
+Nice=19
+IOSchedulingClass=idle

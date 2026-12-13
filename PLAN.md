@@ -66,10 +66,74 @@ El agujero que ufw-docker tapaba —Docker inserta sus reglas en nftables y cada
 se audita y se avisa, no se parchea. La solución de verdad es podman
 raíz-menos, que sí respeta las zonas (netavark).
 
+**La zona de serie del escritorio es un FAIL.** En Workstation, KDE,
+Silverblue y Kinoite el `%posttrans` de firewalld enlaza `firewalld.conf` a
+`firewalld-workstation.conf` según el `VARIANT_ID`, y su zona por defecto,
+`FedoraWorkstation`, abre `1025-65535` en TCP y UDP: solo filtra los puertos
+bajos. fedsec no lo cambia (cambiar la zona es una decisión del usuario):
+dice que es la de serie, lista lo que ya escucha en la red en ese rango y da
+la orden para pasar a `public`. `samba-client` no es un servidor: sirve si hay un
+cliente SMB (`libsmbclient`, que en KDE trae kio-extras).
+
+**Daemons de serie: solo se avisa lo que se ve desde la red.** Fedora deja
+habilitados avahi-daemon, cups, ModemManager, bluetooth, smartd, tuned,
+gssproxy, pcscd, sssd-kcm y muchos sockets varlink de systemd. avahi (mDNS en
+todas las interfaces) es WARN; cups se audita por dónde escucha (`Listen
+localhost:631` de serie: PASS); ModemManager y bluetooth sin el hardware que los
+justifica son INFO. Los demás no escuchan en la red y no salen. Las órdenes de
+apagado incluyen el `.socket` y el `.path`: en Fedora avahi y cups vuelven
+solos si solo se deshabilita el `.service`.
+
 **Contenedores: podman primero, Docker opcional.** `docker.sh` y
 `containers.sh` siguen auditando Docker (daemon.json, grupo `docker`, socket
 TCP, contenedores privilegiados, montajes, límites), pero el camino recomendado
 es podman raíz-menos.
+
+**Podman: se audita la seguridad; se instala solo lo de espacio en disco.** `podman.sh` lee
+la cadena de `containers.conf` (`/usr/share`, `/etc`, sus `.d` y la del
+usuario), `registries.conf` (en Fedora 45 está en `/usr/share/containers`, con
+`short-name-mode="enforcing"` en `00-vendor.conf`), `policy.json`,
+`podman.socket` y los Quadlets. Lo de serie da PASS: SELinux, seccomp,
+namespaces propios y nombres cortos con alias. `policy.json` acepta cualquier
+imagen sin firma (lo de serie): es INFO, porque exigir firmas rompe `podman
+pull` de casi todo. `no_new_privileges` no se propone global: rompe sudo en
+toolbox y distrobox, que son el uso principal de podman en Silverblue/Kinoite.
+
+Espacio en disco, comprobado en la documentación de Fedora 45:
+- **Logs.** Fedora manda los logs al journal (`log_driver = "journald"` en
+  `00-vendor.conf`), y ahí ya los acota journald. `log_size_max` solo vale
+  para los logs en fichero (`k8s-file`, que es lo que piden docker-compose con
+  `json-file` o un Quadlet con `LogDriver=k8s-file`). Al llegar al tope, conmon
+  vacía el fichero: no lo rota. El componente `podman` lo deja en 10 MiB.
+- **Imágenes.** Podman no tiene un tope de espacio. Con overlay solo hay
+  cuotas por contenedor, y solo en XFS con `pquota`; Fedora usa btrfs. Lo que
+  sí hay es limpieza: `podman-prune` (opcional, porque borra) instala un timer
+  semanal, de sistema y de usuario, con `podman image prune`. Primero las
+  imágenes colgantes, y después las que no usa ningún contenedor y tienen más
+  de 30 días. **Nunca `podman system prune`**: borra los contenedores parados,
+  que son los toolbox y distrobox del usuario. fedsec no activa el timer (como
+  el de la auditoría): da la orden de `systemctl`.
+
+**Thunderbird de Flatpak: se avisa, no se escribe.** Firefox de Flatpak lee
+políticas de la extensión `org.mozilla.firefox.systemconfig`; Thunderbird de
+Flatpak no declara ninguna (sus políticas van dentro de
+`/app/lib/thunderbird/distribution`, de solo lectura, y el sandbox no ve
+`/etc/thunderbird`). Si algún día la declara, fedsec la usa sola: lee el
+`metadata` de la app. Mientras tanto, la única forma de que lleve política es
+el Thunderbird del sistema.
+
+**Parámetros de arranque: aguantan las actualizaciones.** Comprobado en el
+código: rpm-ostree copia los kargs del despliegue pendiente o del arrancado a
+cada despliegue nuevo (`rpmostree-sysroot-upgrader.cxx`, rpm-ostree#1392), y
+grubby con `--update-kernel=ALL` escribe `/etc/kernel/cmdline`, de donde los
+coge cada kernel nuevo. Lo que los pierde es arrancar un despliegue anterior
+(`rpm-ostree rollback`). Por eso el informe no pide «reaplicar tras cada
+actualización»: mira `/proc/cmdline` en cada pasada y separa lo que ya está
+puesto para el próximo arranque (INFO, falta reiniciar) de lo que falta.
+
+**firewall-cmd: un servicio y los puertos, en órdenes separadas.** `--add-service`
+y `--add-port` no se admiten en la misma llamada (argparse de firewall-cmd), así
+que las órdenes que imprime `nfs` van una por línea.
 
 **DNS: systemd-resolved, no dnsmasq.** Es el resolver de Fedora
 (`/etc/resolv.conf` enlaza al stub en `127.0.0.53`). Aviso honesto: dnsmasq
@@ -80,7 +144,11 @@ es `DNSSEC=yes` y no usar el DNS del router. El informe lo dice.
 `/etc/ssl/openssl.cnf` enlaza a `/etc/pki/tls/openssl.cnf`, cuya sección
 efectiva es `[crypto_policy]` (no `[system_default_sect]`), así que el drop-in
 que traía el proyecto era un no-op. Se borró y se audita la política efectiva
-con `update-crypto-policies --show`.
+con `update-crypto-policies --show`. El informe explica qué hace la política
+actual y qué añadiría `NO-SHA1` (SHA-1 fuera de DNSSEC, firmas RPM, PKCS#12 y
+S/MIME: en TLS, DEFAULT ya no lo admite) o `NO-HMAC-SHA1` (suites CBC-SHA1 y
+`hmac-sha1` de SSH), con la orden y la vuelta atrás; las propuestas parten de
+la política actual, nunca de una más floja.
 
 **Una sola ruta de código para tradicional y atómica.** La diferencia real son
 tres cosas: cómo se actualiza (`dnf5` / `rpm-ostree`), cómo se cambian los

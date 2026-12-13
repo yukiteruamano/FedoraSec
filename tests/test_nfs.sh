@@ -76,3 +76,34 @@ test_nfs_precheck_rejects_garbage() {
   (FEDSEC_SYSROOT=$root nfs_precheck -) >/dev/null 2>&1 || rc=$?
   assert_eq "nfs: un nfs.conf que no vale => no se instala" 1 "$rc"
 }
+
+# firewall-cmd rechaza --add-service y --add-port en la misma llamada ("argument
+# --add-port: not allowed with argument --add-service"): cada orden lleva uno
+test_nfs_firewall_hint_separate() {
+  local root="$WORK/nfs-fw" out
+  rm -rf "$root"
+  mkdir -p "$root/etc"
+  : >"$root/etc/fstab"
+  out=$(FEDSEC_SYSROOT=$root nfs_firewall_hint)
+  assert_eq "nfs: ninguna orden mezcla --add-service y --add-port" 0 \
+    "$(grep -c -- '--add-service.*--add-port\|--add-port.*--add-service' <<<"$out" || true)"
+  assert_contains "nfs: rpc-bind en su orden" "firewall-cmd --permanent --add-service=rpc-bind" "$out"
+  assert_contains "nfs: los puertos en otra" \
+    "firewall-cmd --permanent --add-port=32766/tcp --add-port=32766/udp --add-port=32768/tcp --add-port=32768/udp" "$out"
+  assert_contains "nfs: termina recargando" "firewall-cmd --reload" "$out"
+  assert_contains "nfs: sin servidor conocido lo dice" "no se sabe cual es tu servidor NFS" \
+    "$(FEDSEC_SYSROOT=$root nfs_firewall_note)"
+
+  # con el servidor en fstab: zona propia con el servidor como origen
+  printf '192.168.10.2:/srv/nfs /var/home/ana/NFS nfs defaults,_netdev 0 0\n' >"$root/etc/fstab"
+  out=$(FEDSEC_SYSROOT=$root nfs_firewall_hint)
+  assert_contains "nfs: crea la zona" "firewall-cmd --permanent --new-zone=nfs-server" "$out"
+  assert_contains "nfs: el servidor es el origen de la zona" \
+    "firewall-cmd --permanent --zone=nfs-server --add-source=192.168.10.2" "$out"
+  assert_contains "nfs: rpc-bind en la zona" "firewall-cmd --permanent --zone=nfs-server --add-service=rpc-bind" "$out"
+  assert_contains "nfs: puertos en la zona" "firewall-cmd --permanent --zone=nfs-server --add-port=32766/tcp" "$out"
+  assert_eq "nfs: con zona tampoco se mezclan" 0 \
+    "$(grep -c -- '--add-service.*--add-port\|--add-port.*--add-service' <<<"$out" || true)"
+  assert_contains "nfs: la nota nombra el servidor" "solo a tu servidor NFS (192.168.10.2)" \
+    "$(FEDSEC_SYSROOT=$root nfs_firewall_note)"
+}

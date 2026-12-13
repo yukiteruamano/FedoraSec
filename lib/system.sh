@@ -2,8 +2,9 @@
 # Comprobaciones de sistema que no son sysctl: montajes, cuentas y permisos.
 # Depende de fstab_entries y fstab_missing_opts (lib/fstab.sh) y de pkg_owner
 # (lib/platform.sh). (Linea de arranque en lib/kernel_cmdline.sh, SSH en
-# lib/ssh.sh, servicios y puertos en lib/services.sh, firewall en lib/ufw.sh,
-# actualizaciones en lib/packages.sh). Todas de solo lectura.
+# lib/ssh.sh, servicios y puertos en lib/services.sh, firewall en
+# lib/fedora/firewall.sh, actualizaciones en lib/fedora/dnf.sh). Todas de solo
+# lectura.
 #
 # Titulo de la seccion del analisis profundo: lib/state.sh lo usa para no
 # comparar el analisis profundo entre auditorias con y sin --deep

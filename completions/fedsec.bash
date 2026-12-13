@@ -51,9 +51,9 @@ _fedsec() {
   local cur=${COMP_WORDS[COMP_CWORD]:-} first=1 root='' cmd
   local commands="audit kconfig diff install list-backups rollback restore browsers accept help"
   # INSTALL_COMPONENTS e INSTALL_OPTIONAL (lib/install.sh); un test lo comprueba
-  local components="sysctl mozilla chromium modprobe ssh ssh-client sudoers docker auditd cron dns networkmanager postfix nfs avahi cmdline crypto"
+  local components="sysctl mozilla chromium modprobe ssh ssh-client sudoers docker podman auditd cron dns networkmanager postfix nfs avahi podman-prune cmdline crypto"
   # AUDIT_KEYS (bin/fedsec); un test lo comprueba
-  local sections="sysctl kconfig cmdline crypto browsers system ssh services time fstab privesc secrets boot logging mail packages firewall nfs avahi docker containers desktop networkmanager dns selinux deep"
+  local sections="sysctl kconfig cmdline crypto browsers system ssh services time fstab privesc secrets boot logging mail packages firewall nfs avahi docker containers podman desktop networkmanager dns selinux deep"
   COMPREPLY=()
 
   # Opcion global: fedsec --root DIR <comando>

@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016  # los datos de prueba llevan $ literales
 # Tests de las opciones del informe (--problems, --only, --save, accept) y de
 # las auditorias y componentes de escritorio, DNS, Docker, sudo, auditd, cron,
-# /boot, binarios sin paquete y ufw. Lo carga run.sh.
+# /boot y binarios sin paquete. Lo carga run.sh.
 
 test_report_problems_and_accepted() {
   local out

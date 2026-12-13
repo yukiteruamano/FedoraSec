@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Politicas de los navegadores de Flatpak ("fedsec install mozilla chromium"
+# Politicas de los navegadores y de Thunderbird de Flatpak ("fedsec install mozilla chromium"
 # y su auditoria). Cada uno las lee de un sitio (segun sus paquetes de Flathub):
 #   - Firefox (org.mozilla.firefox): extension sin gestionar
 #     org.mozilla.firefox.systemconfig, que el sandbox ve en /app/etc/firefox:
@@ -16,9 +16,11 @@
 # FAIL (un sitio web llega a todos tus ficheros); con devices=all, un WARN:
 # Chrome y Brave lo traen de serie para las llaves FIDO2 y la webcam.
 #
-# Depende de secrets_users (lib/secrets.sh), desktop_flatpak_apps,
-# desktop_flatpak_tokens, desktop_firefox_missing_policies y
-# desktop_chromium_policy_missing y desktop_chromium_policy_report (lib/desktop.sh).
+# Depende de secrets_users (lib/secrets.sh), pkg_install_hint (lib/platform.sh),
+# desktop_flatpak_apps,
+# desktop_flatpak_tokens, desktop_firefox_missing_policies,
+# desktop_chromium_policy_missing, desktop_chromium_policy_report y
+# desktop_thunderbird_report (lib/desktop.sh).
 
 readonly FLATPAK_EXT_DIR=/var/lib/flatpak/extension
 readonly FLATPAK_FIREFOX=org.mozilla.firefox
@@ -30,9 +32,19 @@ readonly FLATPAK_HOST_ETC_BROWSERS=(
   "com.google.Chrome|Chrome|/etc/opt/chrome/policies/managed"
   "com.brave.Browser|Brave|/etc/brave/policies/managed"
 )
-# Navegadores de Flatpak (ids de Flathub, los mismos de tools/chromium-ciphers.sh):
-# un override que les abra el disco entero es un FAIL
-readonly FLATPAK_BROWSERS=" org.mozilla.firefox org.chromium.Chromium com.google.Chrome com.brave.Browser "
+# Thunderbird de Flatpak: org.mozilla.Thunderbird es el de Flathub (lo publica
+# ya el propio Thunderbird, que tambien lo llama net.thunderbird.Thunderbird);
+# org.mozilla.thunderbird, el id por defecto de su script de empaquetado. A
+# diferencia de Firefox NO declara extension systemconfig: sus politicas van
+# dentro de la app (/app/lib/thunderbird/distribution/policies.json, de solo
+# lectura) y el sandbox no ve /etc/thunderbird del equipo. Si una version
+# futura declara una extension *.systemconfig en su metadata, se usa como la de
+# Firefox (flatpak_systemconfig_ext).
+readonly FLATPAK_THUNDERBIRD_IDS='org.mozilla.Thunderbird net.thunderbird.Thunderbird org.mozilla.thunderbird'
+# Navegadores (y el cliente de correo, que tambien pinta HTML de fuera) de
+# Flatpak (ids de Flathub, los mismos de tools/chromium-ciphers.sh): un
+# override que les abra el disco entero es un FAIL
+readonly FLATPAK_BROWSERS=" org.mozilla.firefox org.chromium.Chromium com.google.Chrome com.brave.Browser $FLATPAK_THUNDERBIRD_IDS "
 
 # usage: flatpak_app_branches ID -> "arch rama" de cada instalacion de la app
 # ID, del sistema o de un usuario (app/ID/ARCH/RAMA), sin repetir
@@ -58,6 +70,66 @@ flatpak_installed() {
   [[ -n "$(flatpak_app_branches "$1")" ]]
 }
 
+# usage: flatpak_thunderbird_ids -> los ids de Thunderbird de Flatpak que estan
+flatpak_thunderbird_ids() {
+  local id
+  for id in $FLATPAK_THUNDERBIRD_IDS; do
+    if flatpak_installed "$id"; then printf '%s\n' "$id"; fi
+  done
+}
+
+# usage: flatpak_app_metadata ID ARCH RAMA -> el fichero metadata de esa
+# instalacion (la del sistema primero, despues la de cada usuario)
+flatpak_app_metadata() {
+  local home file
+  file="$(sysroot_path /var/lib/flatpak)/app/$1/$2/$3/active/metadata"
+  if [[ -r "$file" ]]; then
+    printf '%s\n' "$file"
+    return 0
+  fi
+  while IFS=$'\t' read -r _ home; do
+    file="$home/.local/share/flatpak/app/$1/$2/$3/active/metadata"
+    if [[ -r "$file" ]]; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+  done < <(secrets_users)
+}
+
+# usage: flatpak_systemconfig_ext ID ARCH RAMA -> "extension version" del punto
+# de extension *.systemconfig que declara la app (vacio si no declara ninguno).
+# Sin "version=", la extension va en la rama de la app (como la de Firefox).
+flatpak_systemconfig_ext() {
+  local meta
+  meta=$(flatpak_app_metadata "$1" "$2" "$3")
+  [[ -n "$meta" ]] || return 0
+  awk -v branch="$3" '
+    /^\[/ { if (name != "") { print name, (ver != "" ? ver : branch); exit }
+            name = ""; ver = ""
+            if ($0 ~ /^\[Extension [^]]+\.systemconfig\]$/) { name = $2; sub(/\]$/, "", name) }
+            next }
+    name != "" && /^version=/ { ver = substr($0, 9) }
+    END { if (name != "") print name, (ver != "" ? ver : branch) }' "$meta"
+}
+
+# usage: flatpak_systemconfig_policy EXTENSION ARCH VERSION -> policies.json
+# dentro de esa extension (la misma estructura que la de Firefox)
+flatpak_systemconfig_policy() {
+  printf '%s/%s/%s/%s/policies/policies.json\n' "$FLATPAK_EXT_DIR" "$1" "$2" "$3"
+}
+
+# usage: flatpak_thunderbird_targets -> "id arch rama extension version" de
+# cada Thunderbird de Flatpak instalado (extension vacia si no la declara)
+flatpak_thunderbird_targets() {
+  local id arch branch ext
+  while read -r id; do
+    while read -r arch branch; do
+      ext=$(flatpak_systemconfig_ext "$id" "$arch" "$branch")
+      printf '%s %s %s %s\n' "$id" "$arch" "$branch" "${ext:-- -}"
+    done < <(flatpak_app_branches "$id")
+  done < <(flatpak_thunderbird_ids)
+}
+
 # usage: flatpak_firefox_policy ARCH RAMA -> donde lee Firefox de Flatpak su policies.json
 flatpak_firefox_policy() {
   printf '%s/%s.systemconfig/%s/%s/policies/policies.json\n' "$FLATPAK_EXT_DIR" "$FLATPAK_FIREFOX" "$1" "$2"
@@ -73,12 +145,17 @@ flatpak_chromium_policy_dir() {
 # (lib/install.sh) para los navegadores de Flatpak instalados. Una extension
 # en /var/lib/flatpak/extension vale tambien para una app instalada con --user.
 flatpak_policy_targets() {
-  local arch branch
+  local arch branch ext version
   case "$1" in
     mozilla)
       while read -r arch branch; do
         printf '%s %s %s %s\n' firefox-policies.json "$(flatpak_firefox_policy "$arch" "$branch")" 0644 keep=firefox-policies-v1.json,firefox-policies-v2.json
       done < <(flatpak_app_branches "$FLATPAK_FIREFOX")
+      # Thunderbird: solo si su paquete declara una extension systemconfig
+      while read -r _ arch _ ext version; do
+        [[ "$ext" != - ]] || continue
+        printf '%s %s %s %s\n' mozilla-policies.json "$(flatpak_systemconfig_policy "$ext" "$arch" "$version")" 0644 keep=mozilla-policies-v1.json
+      done < <(flatpak_thunderbird_targets)
       ;;
     chromium)
       while read -r arch; do
@@ -133,6 +210,21 @@ flatpak_audit_firefox() {
   done < <(flatpak_app_branches "$FLATPAK_FIREFOX")
 }
 
+# usage: flatpak_audit_thunderbird -> politicas de Thunderbird de Flatpak: en
+# su extension systemconfig si la declara; si no, se dice que no hay forma de
+# ponerselas desde el equipo y que hacer
+flatpak_audit_thunderbird() {
+  local id arch branch ext version file
+  while read -r id arch branch ext version; do
+    if [[ "$ext" != - ]]; then
+      file=$(flatpak_systemconfig_policy "$ext" "$arch" "$version")
+      desktop_thunderbird_report "Thunderbird de Flatpak ($id, $branch)" "$file" "$(sysroot_path "$file")"
+      continue
+    fi
+    report_info "Thunderbird de Flatpak ($id, $branch) no admite politicas del equipo: su paquete no declara extension systemconfig (Firefox si), solo lee las que trae dentro (/app/lib/thunderbird/distribution, de solo lectura) y el sandbox no ve /etc/thunderbird. fedsec no puede imponerle TLS 1.2, el DNS del sistema, la telemetria apagada ni el origen de las extensiones: ajustalo a mano (Ajustes > Privacidad y seguridad), o usa el Thunderbird del sistema ($(pkg_install_hint thunderbird)), que lee /etc/thunderbird/policies (fedsec install --apply mozilla)"
+  done < <(flatpak_thunderbird_targets)
+}
+
 # usage: flatpak_audit_chromium -> politicas de Chromium, Chrome y Brave de Flatpak
 flatpak_audit_chromium() {
   local arch entry id name dir
@@ -157,10 +249,12 @@ flatpak_audit_chromium() {
 # corre dentro llega a tus claves y a tu camara. Para el resto de apps eso es
 # un WARN (desktop_audit_flatpak); en un navegador, todo el disco es un FAIL.
 flatpak_audit_overrides() {
-  local scope id meta overrides file fs devs flag total=0 bad=0 seen=' '
+  local scope id meta overrides file fs devs flag kind total=0 bad=0 seen=' '
   local -a files=()
   while IFS=$'\t' read -r scope id meta overrides; do
     [[ "$FLATPAK_BROWSERS" == *" $id "* ]] || continue
+    kind='el navegador'
+    [[ " $FLATPAK_THUNDERBIRD_IDS " != *" $id "* ]] || kind='el cliente de correo'
     files=("$meta")
     while IFS= read -r file; do
       if [[ -r "$file" ]]; then files+=("$file"); fi
@@ -182,19 +276,19 @@ flatpak_audit_overrides() {
       [[ "$devs" != *" all "* ]] || seen+="$id:all "
     fi
     if [[ "$fs" == *" host "* ]]; then
-      report_fail "el navegador $id de Flatpak ($scope) ve todo el disco (filesystems=host): cualquier pagina puede leer tus claves y tus ficheros. Quitalo: flatpak override $flag --nofilesystem=host $id"
+      report_fail "$kind $id de Flatpak ($scope) ve todo el disco (filesystems=host): cualquier pagina (o correo en HTML) puede leer tus claves y tus ficheros. Quitalo: flatpak override $flag --nofilesystem=host $id"
       bad=1
     elif [[ "$fs" == *" home "* ]]; then
       # un navegador no necesita el directorio personal entero: sus descargas
       # van a xdg-download
-      report_warn "el navegador $id de Flatpak ($scope) ve todo tu directorio personal, claves SSH y tokens incluidos (filesystems=home): flatpak override $flag --nofilesystem=home $id"
+      report_warn "$kind $id de Flatpak ($scope) ve todo tu directorio personal, claves SSH y tokens incluidos (filesystems=home): flatpak override $flag --nofilesystem=home $id"
       bad=1
     fi
     if [[ "$devs" == *" all "* ]]; then
       # Chrome y Brave lo traen en su propio manifiesto: sin el no funcionan
       # las llaves FIDO2/U2F ni la webcam (Flatpak aun no tiene portal para
       # ellas). Es un compromiso a decidir, no un fallo de configuracion.
-      report_warn "el navegador $id de Flatpak ($scope) tiene todos los dispositivos (devices=all): una pagina que escape del sandbox del navegador llega a la webcam, el USB y los discos. Lo trae el propio paquete porque sin el no van las llaves FIDO2 ni la webcam; si no las usas: flatpak override $flag --nodevice=all $id"
+      report_warn "$kind $id de Flatpak ($scope) tiene todos los dispositivos (devices=all): una pagina que escape del sandbox del navegador llega a la webcam, el USB y los discos. Lo trae el propio paquete porque sin el no van las llaves FIDO2 ni la webcam; si no las usas: flatpak override $flag --nodevice=all $id"
       bad=1
     fi
   done < <(desktop_flatpak_apps)

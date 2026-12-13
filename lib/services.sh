@@ -33,6 +33,7 @@ readonly SERVICES_RISKY=(
   "avahi-daemon.service|avahi-daemon|mDNS: anuncia el equipo y sus servicios a cualquier red a la que te conectes (puerto 5353); solo hace falta para descubrir impresoras o nombres .local"
   "avahi-dnsconfd.service|avahi-dnsconfd|cambia los DNS del equipo por los que anuncie cualquiera de la red local por mDNS"
   "cups-browsed.service|cups-browsed|anade impresoras que anuncia la red (fallos con ejecucion remota en 2024)"
+  "cups-lpd.socket|cups-lpd|recibe trabajos de impresion por LPD (puerto 515) de cualquier equipo de la red, sin autenticar (paquete cups-lpd)"
   "proftpd.service|proftpd|servidor FTP"
   "vsftpd.service|vsftpd|servidor FTP"
   "rsyncd.service|rsync|servidor rsync (unidad del paquete rsync-daemon)"
@@ -47,6 +48,29 @@ readonly SERVICES_RISKY=(
 # dnsmasq que no sea de libvirt es una anomalia y sale como aviso.
 readonly SERVICES_FOREIGN=(
   "dnsmasq|/libvirt/|libvirt"
+)
+
+# Lo que Fedora Workstation/KDE (y Silverblue/Kinoite) deja habilitado de serie
+# y NO se avisa, porque no escucha en la red (D-Bus o AF_UNIX) y quitarlo rompe
+# el escritorio: accounts-daemon, polkit, udisks2, upower, rtkit-daemon,
+# switcheroo-control, tuned y tuned-ppd, uresourced, smartd, gssproxy,
+# systemd-homed/userdbd/oomd/nsresourced, pcscd.socket, sssd-kcm.socket y los
+# sockets varlink de systemd (machined, importd, sysupdate, sysext, repart...).
+# sshd-unix-local.socket lo crea systemd-ssh-generator: un socket AF_UNIX para
+# entrar desde la propia maquina (o una VM por vsock), no un puerto de red.
+# Lo de serie que si se mira: avahi-daemon (SERVICES_RISKY y lib/avahi.sh),
+# chronyd (services_audit_time), systemd-resolved (lib/fedora/resolved.sh),
+# firewalld (lib/fedora/firewall.sh), auditd (lib/logging.sh), cups
+# (services_audit_cups), y ModemManager y bluetooth cuando no hay hardware que
+# los use (services_audit_hardware).
+readonly SERVICES_CUPS_CONF=/etc/cups/cupsd.conf
+readonly SERVICES_CUPS_PORT=631
+# Daemons de serie que solo sirven con un hardware concreto:
+# "unidad|que hardware|clases de /sys que lo delatan|que hace sin el".
+# ttyUSB/ttyACM tambien pueden ser un modem por USB: si los hay, no se dice nada.
+readonly SERVICES_HARDWARE=(
+  "ModemManager.service|ningun modem movil (WWAN, cdc-wdm, ttyUSB, ttyACM)|class/wwan/* class/net/wwan* class/usbmisc/cdc-wdm* class/tty/ttyUSB* class/tty/ttyACM*|daemon de root que sondea cada puerto serie o USB que aparece buscando un modem"
+  "bluetooth.service|ningun adaptador Bluetooth|class/bluetooth/hci*|daemon de root sin nada que hacer"
 )
 
 # Sincronizacion horaria: "nombre|unidad|daemon|ficheros de config". Fedora trae
@@ -231,7 +255,12 @@ services_report_active() {
       fi
       ;;
   esac
-  report_warn "$1 activa ($2): systemctl disable --now $1 si no lo usas"
+  case "$1" in
+    avahi-daemon.service)
+      report_warn "$1 activa ($2): $(svc_disable_hint "$1") si no lo usas, o limitalo a tu red con fedsec install --apply avahi"
+      ;;
+    *) report_warn "$1 activa ($2): $(svc_disable_hint "$1") si no lo usas" ;;
+  esac
 }
 
 # usage: services_foreign_owner PID COMM -> programa que arranco ese daemon en
@@ -277,12 +306,13 @@ services_audit_units() {
     if services_risky_exempt "$svc"; then continue; fi
     running='' own='' active=0
     if has_runtime; then running=$(services_pids_of "$daemons" "$comms"); fi
-    svc_active "$svc" && active=1
+    # el socket o el path que la arrancan bajo demanda cuentan como ella
+    svc_active_any "$svc" && active=1
     if [[ -n "$running" ]]; then own=$(services_own_pids "$running"); fi
-    if svc_enabled "$svc"; then
+    if svc_enabled_any "$svc"; then
       services_report_active "$svc" "$reason"
     elif ((active)) || [[ -n "$own" ]]; then
-      report_warn "$svc deshabilitada pero el proceso sigue en marcha: systemctl disable --now $svc"
+      report_warn "$svc deshabilitada pero el proceso sigue en marcha: $(svc_disable_hint "$svc")"
     else
       continue
     fi
@@ -462,11 +492,75 @@ services_audit_time() {
   services_time_server
 }
 
+# usage: services_cups_listen_net FICHERO -> las directivas de cupsd.conf que
+# lo abren a la red: "Port 631" (todas las interfaces) o un Listen que no es
+# localhost, 127.x, [::1] ni un socket local (/run/cups/cups.sock)
+services_cups_listen_net() {
+  awk '{ sub(/#.*/, "") }
+    tolower($1) == "port" && $2 != "" { print "Port " $2 }
+    tolower($1) == "listen" && $2 != "" && $2 !~ /^(localhost|127[.]|\[::1\]|\/)/ { print "Listen " $2 }' "$1"
+}
+
+# usage: services_audit_cups LISTENERS -> cupsd solo en localhost, que es lo de
+# serie en Fedora ("Listen localhost:631" y el socket de /run/cups). cupsd.conf
+# es 0640 root:lp: sin root solo se ve si algo escucha en el 631 desde la red
+services_audit_cups() {
+  local listeners=$1 conf directives='' net='' where=''
+  svc_enabled_any cups.service || return 0
+  conf=$(sysroot_path "$SERVICES_CUPS_CONF")
+  if [[ -r "$conf" ]]; then directives=$(services_cups_listen_net "$conf" | paste -sd, - | sed 's/,/, /g'); fi
+  if [[ -n "$listeners" ]]; then
+    net=$(awk -F'\t' -v port=":$SERVICES_CUPS_PORT" '$1 == "tcp" && $3 == "red" && substr($2, length($2) - length(port) + 1) == port { print $2 }' <<<"$listeners" |
+      sort -u | paste -sd, - | sed 's/,/, /g')
+  fi
+  if [[ -n "$directives" ]]; then where="$directives en $SERVICES_CUPS_CONF"; fi
+  if [[ -n "$net" ]]; then where+="${where:+; }a la escucha en $net"; fi
+  if [[ -n "$where" ]]; then
+    report_warn "cupsd escucha en la red ($where): cualquiera de la red llega a tus colas de impresion y a la web de administracion de CUPS. Si no compartes impresoras: cupsctl --no-share-printers --no-remote-admin --no-remote-any (deja 'Listen localhost:$SERVICES_CUPS_PORT', lo de serie)"
+  elif [[ -r "$conf" ]]; then
+    report_pass "cupsd solo escucha en localhost y en su socket local (lo de serie en Fedora)"
+  elif [[ -n "$listeners" ]]; then
+    report_pass "nada escucha ahora en el puerto $SERVICES_CUPS_PORT desde la red (sin root no se lee $SERVICES_CUPS_CONF)"
+  else
+    report_skip "sin root no se lee $SERVICES_CUPS_CONF: no se sabe si cupsd escucha en la red"
+  fi
+}
+
+# usage: services_hardware_present "CLASES" -> 0 si alguna de esas rutas de
+# /sys (con comodines) existe
+services_hardware_present() {
+  local pattern path
+  local -a patterns=()
+  read -ra patterns <<<"$1"
+  for pattern in "${patterns[@]}"; do
+    for path in "$FEDSEC_SYS"/$pattern; do
+      if [[ -e "$path" || -L "$path" ]]; then return 0; fi
+    done
+  done
+  return 1
+}
+
+# usage: services_audit_hardware -> daemons de serie habilitados sin el
+# hardware que los justifica (SERVICES_HARDWARE). Es INFO: no exponen nada a
+# la red, pero son codigo de root en marcha que no se usa
+services_audit_hardware() {
+  local entry unit what classes why
+  has_runtime && [[ -d "$FEDSEC_SYS/class" ]] || return 0
+  for entry in "${SERVICES_HARDWARE[@]}"; do
+    IFS='|' read -r unit what classes why <<<"$entry"
+    svc_enabled_any "$unit" || continue
+    services_hardware_present "$classes" && continue
+    report_info "$unit arranca con el sistema y no hay $what: es un $why. Si no lo vas a usar: $(svc_disable_hint "$unit") (se recupera con systemctl enable --now $unit)"
+  done
+}
+
 services_audit() {
   local listeners=''
   section "Servicios y puertos a la escucha"
   if has_runtime; then listeners=$(services_listeners); fi
   services_audit_units "$listeners"
+  services_audit_cups "$listeners"
+  services_audit_hardware
   if has_runtime; then
     services_audit_ports "$listeners"
     restart_audit

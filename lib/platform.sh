@@ -127,12 +127,104 @@ svc_hint() {
   printf 'systemctl enable --now %s' "$1"
 }
 
+# usage: svc_family UNIT -> la unidad y las que la arrancan bajo demanda (y que
+# existen): X.service con X.socket y X.path; X.socket con X.service. En Fedora
+# avahi-daemon y cups llegan con las tres habilitadas: deshabilitar solo el
+# .service no basta, el primer programa que abre el socket lo vuelve a arrancar.
+# Orden: primero los disparadores, que es el orden en que hay que pararlos.
+svc_family() {
+  local base=${1%.*} type=${1##*.} unit
+  local -a units=()
+  case "$type" in
+    service) units=("$base.socket" "$base.path" "$1") ;;
+    socket) units=("$1" "$base.service") ;;
+    *) units=("$1") ;;
+  esac
+  for unit in "${units[@]}"; do
+    if [[ "$unit" == "$1" ]] || svc_exists "$unit"; then printf '%s\n' "$unit"; fi
+  done
+}
+
+# usage: svc_enabled_any UNIT -> 0 si la unidad, o algo que la arranca bajo
+# demanda (svc_family), arranca con el sistema
+svc_enabled_any() {
+  local unit
+  while read -r unit; do
+    svc_enabled "$unit" && return 0
+  done < <(svc_family "$1")
+  return 1
+}
+
+# usage: svc_active_any UNIT -> 0 si la unidad o su socket/path estan activos
+svc_active_any() {
+  local unit
+  while read -r unit; do
+    svc_active "$unit" && return 0
+  done < <(svc_family "$1")
+  return 1
+}
+
+# usage: svc_disable_hint UNIT -> la orden que la apaga del todo, con el socket
+# y el path que la volverian a arrancar
+svc_disable_hint() {
+  printf 'systemctl disable --now %s' "$(svc_family "$1" | paste -sd' ' -)"
+}
+
 # --- argumentos del kernel --------------------------------------------------
 
 # usage: kargs_raw -> linea de arranque en vigor (vacio si no se sabe)
 kargs_raw() {
   [[ -r "$FEDSEC_PROC/cmdline" ]] || return 0
   tr '\n' ' ' <"$FEDSEC_PROC/cmdline"
+}
+
+# usage: kargs_next_boot -> parametros con los que arrancara el proximo inicio
+# (vacio si no se sabe: --root, sin la herramienta o sin permiso). En la
+# atomica, los del despliegue por defecto (rpm-ostree kargs, sin root); en la
+# tradicional, los de la entrada por defecto (grubby --info=DEFAULT, con root).
+kargs_next_boot() {
+  is_live_system || return 0
+  if platform_is_atomic; then
+    command -v rpm-ostree >/dev/null 2>&1 || return 0
+    timeout 15 rpm-ostree kargs 2>/dev/null || true
+  else
+    command -v grubby >/dev/null 2>&1 || return 0
+    timeout 15 grubby --info=DEFAULT 2>/dev/null | sed -n 's/^args="\(.*\)"$/\1/p' || true
+  fi
+}
+
+# usage: kargs_add_hint ARG... -> la orden que los anade (sin repetirlos) en
+# esta variante: la que usa "fedsec install --apply cmdline"
+kargs_add_hint() {
+  local arg out=''
+  if platform_is_atomic; then
+    for arg in "$@"; do out+=" --append-if-missing=$arg"; done
+    printf 'rpm-ostree kargs%s' "$out"
+  else
+    printf 'grubby --update-kernel=ALL --args="%s"' "$(kargs_join "$@")"
+  fi
+}
+
+# usage: kargs_persistence_note -> lineas: cuanto duran los parametros en esta
+# variante. Comprobado en el codigo de Fedora 45:
+#   atomica   rpmostree-sysroot-upgrader.cxx copia los kargs del despliegue
+#             pendiente (o del arrancado) a cada despliegue nuevo cuando la
+#             actualizacion no pide otros (arreglo de rpm-ostree#1392); "rpm-ostree
+#             kargs" dice que los despliegues anteriores no se tocan nunca
+#   tradicional  /usr/bin/grubby con --update-kernel=ALL cambia todas las
+#             entradas BLS, /etc/kernel/cmdline (lo que usa kernel-install para
+#             cada kernel nuevo) y GRUB_CMDLINE_LINUX de /etc/default/grub
+kargs_persistence_note() {
+  if platform_is_atomic; then
+    printf '%s\n' \
+      'rpm-ostree kargs crea un despliegue nuevo con los parametros, y rpm-ostree los copia a cada despliegue posterior (rpm-ostree upgrade y rebase, las actualizaciones automaticas y las de Discover o GNOME Software, tambien si se descargan antes de reiniciar): NO hay que volver a ponerlos tras cada actualizacion.' \
+      'Se pierden si arrancas un despliegue anterior a ponerlos (rpm-ostree rollback, o la entrada vieja del menu de GRUB: esos despliegues no se cambian nunca) o si reinstalas. Las de bootc (/usr/lib/bootc/kargs.d) las pone la imagen, no tu.' \
+      'Comprueba: rpm-ostree kargs (lo que llevara el proximo arranque) y cat /proc/cmdline (el actual). fedsec audit los mira en cada pasada: si faltan, lo dice.'
+  else
+    printf '%s\n' \
+      'grubby --update-kernel=ALL los escribe en todas las entradas de arranque, en /etc/kernel/cmdline (de ahi los coge cada kernel nuevo que instala dnf) y en GRUB_CMDLINE_LINUX de /etc/default/grub: aguantan las actualizaciones del kernel. Con --update-kernel=DEFAULT solo cambiaria la entrada actual y el proximo kernel no los llevaria.' \
+      'Comprueba: grubby --info=ALL | grep args, cat /etc/kernel/cmdline y, tras reiniciar, cat /proc/cmdline. fedsec audit los mira en cada pasada: si faltan, lo dice.'
+  fi
 }
 
 # usage: kargs_join ARG... -> los parametros en una linea, separados por espacios
@@ -228,6 +320,26 @@ pkg_owner() {
   esac
   FEDSEC_PKG_OWNER[$path]=$out
   printf '%s\n' "$out"
+}
+
+# usage: pkg_install_hint PAQUETE -> la orden que lo instala en esta variante
+# (en la atomica se anade a la imagen con rpm-ostree y entra al reiniciar)
+pkg_install_hint() {
+  if platform_is_atomic; then
+    printf 'rpm-ostree install %s y reinicia' "$1"
+  else
+    printf 'dnf install %s' "$1"
+  fi
+}
+
+# usage: pkg_remove_hint PAQUETE -> la orden que lo quita en esta variante (en
+# la atomica, un paquete anadido se quita con rpm-ostree y un reinicio)
+pkg_remove_hint() {
+  if platform_is_atomic; then
+    printf 'rpm-ostree uninstall %s (y reinicia)' "$1"
+  else
+    printf 'dnf remove %s' "$1"
+  fi
 }
 
 # --- actualizaciones --------------------------------------------------------

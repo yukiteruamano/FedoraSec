@@ -4,15 +4,15 @@
 # de SUID con su paquete (lib/system.sh), sobre los ficheros de Slackware de
 # tests/fixtures/slackware-lan. Lo carga run.sh (lost_lines: test_postfix.sh).
 
-# usage: fake_nfs_client ROOT -> rpcbind, rpc.statd, rc.rpc activo, ufw y el
-# /etc/default/rpc de Slackware
+# usage: fake_nfs_client ROOT -> rpcbind, rpc.statd y un /etc/nfs.conf con los
+# puertos sin fijar (el de serie de Fedora)
 fake_nfs_client() {
   mkdir -p "$1/sbin" "$1/etc"
   install -m 0755 /dev/null "$1/sbin/rpcbind"
   install -m 0755 /dev/null "$1/sbin/rpc.statd"
   printf '[nfsd]\n# port=2049\n[lockd]\n# port=\n[statd]\n# port=\n' >"$1/etc/nfs.conf"
 }
-test_nfs_fixed_ports_and_ufw() {
+test_nfs_fixed_ports() {
   local root="$WORK/nfs" out
   fake_nfs_client "$root"
   out=$(FEDSEC_SYSROOT=$root nfs_audit)

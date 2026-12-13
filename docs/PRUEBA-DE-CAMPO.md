@@ -101,9 +101,15 @@ entra, tira por la segunda sesión: `sudo systemctl stop sshd` y
 ## 5. Arranque (requiere reinicio) (20 min)
 
 ```bash
+sudo /opt/fedsec/bin/fedsec audit --only cmdline   # qué hace cada uno y cómo elegir
 sudo /opt/fedsec/bin/fedsec install --apply cmdline
 sudo /opt/fedsec/bin/fedsec diff cmdline
 ```
+
+Si no quieres todos (por ejemplo, usas `perf` o `bpftrace` y necesitas
+debugfs), pon solo los que elijas con la orden que da el informe
+(`grubby --update-kernel=ALL --args="..."` o `rpm-ostree kargs
+--append-if-missing=...`).
 
 - Tradicional: `sudo grubby --info=ALL | head -20` y comprueba que están los
   cinco parámetros (`init_on_free`, `page_alloc.shuffle`, `vsyscall=none`,
@@ -114,8 +120,14 @@ sudo /opt/fedsec/bin/fedsec diff cmdline
 Aprobado tras reiniciar: `cat /proc/cmdline` los tiene, el sistema arranca,
 y no aparece `init_on_free` en el informe como WARN.
 
-Reversión: `sudo /opt/fedsec/bin/fedsec restore cmdline` (o, en atómica,
-`rpm-ostree rollback`) antes o después del reinicio.
+Reversión: la orden que imprime `install` («para deshacerlo: ...»), o en
+atómica `rpm-ostree rollback`. `restore` no la deshace: `cmdline` no escribe
+ningún fichero del que haya copia.
+
+Tras la siguiente actualización (`rpm-ostree upgrade`, o un kernel nuevo con
+`dnf`) y su reinicio, `cat /proc/cmdline` debe seguir teniéndolos: no hay que
+volver a ponerlos. Solo desaparecen si arrancas un despliegue anterior a
+ponerlos.
 
 ## 6. Cortafuegos y contenedores (20 min)
 
@@ -128,10 +140,77 @@ sudo /opt/fedsec/bin/fedsec audit --only firewall containers
 Aprobado si firewalld está `running`, la zona por defecto no es `trusted` y
 `--list-all` no enseña servicios que no uses.
 
+En Workstation, KDE, Silverblue y Kinoite **lo de serie es un FAIL**: la zona
+por defecto es `FedoraWorkstation`, que deja pasar todos los puertos TCP y UDP
+del 1025 al 65535. fedsec lista debajo lo que ya escucha en la red en ese rango
+(LLMNR, KDE Connect, un servidor de desarrollo...). El arreglo es tuyo, fedsec
+no toca el cortafuegos:
+
+```bash
+sudo firewall-cmd --set-default-zone=public       # ssh, mdns y dhcpv6-client
+sudo firewall-cmd --permanent --zone=public --add-service=kdeconnect   # solo si lo usas
+sudo firewall-cmd --reload
+nmcli -f NAME,TYPE,DEVICE connection show --active
+nmcli -g connection.zone connection show "NOMBRE"   # vacío = usa la zona por defecto
+```
+
+Si una conexión tiene su propia zona (`connection.zone`), no cambia con la zona
+por defecto: fedsec la avisa aparte.
+
+## 6b. Servicios de serie (5 min)
+
+```bash
+sudo /opt/fedsec/bin/fedsec audit --only services avahi
+```
+
+En una instalación de serie salen avahi-daemon (WARN: mDNS en todas las
+interfaces), ModemManager si el equipo no tiene módem 4G/5G (INFO) y cupsd solo en
+localhost (PASS). La orden que da para avahi incluye `avahi-daemon.socket`:
+si solo deshabilitas el `.service`, el socket lo vuelve a arrancar en cuanto
+algún programa busca un nombre `.local`. El resto de daemons de serie
+(accounts-daemon, udisks2, tuned, pcscd, sssd-kcm, `sshd-unix-local.socket`...)
+no escuchan en la red y no se avisan.
+
 El cálculo que importa: si tienes Docker, **cada `docker run -p` es un puerto
 abierto a Internet** aunque la zona diga lo contrario. fedsec lo reporta. Si
 te importa, el camino es podman raíz-menos; si no, al menos no publiques con
 `-p 0.0.0.0:` lo que no quieras en Internet.
+
+## 6c. Podman, Firefox, Thunderbird y criptografía (10 min)
+
+```bash
+sudo /opt/fedsec/bin/fedsec audit --only podman desktop crypto
+/opt/fedsec/bin/fedsec audit --only podman      # sin root: también lo de tu usuario
+```
+
+Podman de serie: PASS en containers.conf y en `short-name-mode`, INFO en
+`policy.json` (acepta imágenes sin firma) y en `no_new_privileges`. Si tienes
+Quadlets en `/etc/containers/systemd` o `~/.config/containers/systemd`, cada
+uno sale con lo que tenga raro (`--privileged`, `Network=host`, sockets...).
+
+Espacio: el informe dice cuánto ocupan las imágenes de root y las de cada
+usuario, y avisa si su disco pasa del 90 %. Para limitarlo:
+
+```bash
+sudo /opt/fedsec/bin/fedsec install --apply podman podman-prune
+sudo systemctl daemon-reload && sudo systemctl enable --now fedsec-podman-prune.timer
+sudo systemctl --global enable fedsec-podman-prune.timer   # usuarios, próxima sesión
+systemctl --user start fedsec-podman-prune.service         # pruébalo ya con tu usuario
+journalctl --user -u fedsec-podman-prune; podman system df
+```
+
+Aprobado si `toolbox list` (o `distrobox list`) enseña los mismos contenedores
+que antes: la limpieza solo borra imágenes que no usa ningún contenedor.
+
+Firefox y Thunderbird salen igual del sistema que de Flatpak. El Thunderbird de
+Flatpak sale como INFO: no lee políticas de fuera, así que fedsec no puede
+ponérselas.
+
+Criptografía: el informe explica la política actual y da la orden de
+`DEFAULT:NO-SHA1`. Es el paso razonable antes de `FUTURE`; tras aplicarlo,
+comprueba `sudo dnf check-update` (o `rpm-ostree upgrade --check`) y tus
+repositorios de terceros: un repo firmado con una clave DSA/SHA-1 deja de
+validar. Vuelta atrás: `sudo update-crypto-policies --set DEFAULT`.
 
 ## 7. DNS (15 min, opcional y el más delicado)
 
