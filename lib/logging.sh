@@ -299,17 +299,22 @@ logging_kernel_without_compat() {
 }
 
 # usage: logging_audit_rules DESTINO CONFIGS -> generador de lib/install.sh:
-# configs/audit-rules sin las vigilancias (-w) cuyo directorio padre no existe
-# aqui (auditctl pararia en ellas), ni las reglas b32 si el kernel no admite
-# llamadas de 32 bits. El socket de Docker se vigila donde este /var/run si no
-# es un enlace a /run.
+# configs/audit-rules sin las vigilancias (-w o -F path=/dir=) cuyo directorio
+# padre no existe aqui (auditctl pararia en ellas), ni las reglas b32 si el
+# kernel no admite llamadas de 32 bits. El socket de Docker se vigila donde
+# este /var/run si no es un enlace a /run.
 logging_audit_rules() {
   local configs=$2 line path parent compat=1
   logging_kernel_without_compat && compat=0
   while IFS= read -r line || [[ -n "$line" ]]; do
     if ((!compat)) && [[ "$line" == *arch=b32* ]]; then continue; fi
+    path=
     if [[ "$line" =~ ^-w[[:space:]]+([^[:space:]]+) ]]; then
       path=${BASH_REMATCH[1]}
+    elif [[ "$line" =~ ^-a[[:space:]].*-F[[:space:]]+(path|dir)=([^[:space:]]+) ]]; then
+      path=${BASH_REMATCH[2]}
+    fi
+    if [[ -n "$path" ]]; then
       if [[ "$path" == /run/docker.sock && -d "$(sysroot_path /var/run)" && ! -L "$(sysroot_path /var/run)" ]]; then
         line=${line/\/run\/docker.sock//var/run/docker.sock}
         path=/var/run/docker.sock
@@ -319,6 +324,20 @@ logging_audit_rules() {
     fi
     printf '%s\n' "$line"
   done <"$configs/audit-rules"
+}
+
+# usage: logging_audit_task_never -> el audit.rules de Fedora traia hasta
+# audit 3 "-a task,never", que deja a todos los procesos sin contexto de
+# auditoria: las reglas de llamadas al sistema (-S, -F path=) no anotan nada.
+# Una instalacion actualizada desde entonces puede conservarlo en rules.d/.
+logging_audit_task_never() {
+  local f
+  for f in "$(sysroot_path /etc/audit/rules.d)"/*.rules; do
+    [[ -r "$f" ]] || continue
+    if grep -qE '^[[:space:]]*-a[[:space:]]+(task,never|never,task)([[:space:]]|$)' "$f"; then
+      report_warn "$(basename "$f") en /etc/audit/rules.d tiene \"-a task,never\": las reglas de llamadas al sistema (modulos, root, podman, hora) no anotan nada; quita esa linea y augenrules --load"
+    fi
+  done
 }
 
 # usage: logging_audit_auditd -> auditd en marcha con las reglas de fedsec:
@@ -338,10 +357,11 @@ logging_audit_auditd() {
   fi
   rules=$(sysroot_path "$LOGGING_AUDIT_RULES")
   if [[ ! -e "$rules" ]]; then
-    report_warn "auditd sin las reglas de fedsec (Docker, sudo, cuentas, ssh, modulos): fedsec install --apply auditd"
+    report_warn "auditd sin las reglas de fedsec (Docker, podman, firewall, sudo, cuentas, ssh, modulos): fedsec install --apply auditd"
     return 0
   fi
   report_pass "reglas de fedsec para auditd instaladas ($LOGGING_AUDIT_RULES)"
+  logging_audit_task_never
   if [[ -r "$(sysroot_path /etc/audit/audit.rules)" ]] && ! grep -q 'fedsec-' "$(sysroot_path /etc/audit/audit.rules)"; then
     report_warn "/etc/audit/audit.rules no incluye las reglas de rules.d/: augenrules --load"
   fi

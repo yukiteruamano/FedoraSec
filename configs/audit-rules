@@ -1,11 +1,13 @@
 ## /etc/audit/rules.d/50-fedsec.rules - instalado por "fedsec install auditd".
-## Al instalar se quitan las vigilancias (-w) cuyo directorio padre no existe
-## en este equipo: auditctl dejaria de cargar las reglas siguientes al llegar a
-## una. (Vigilar un fichero que aun no existe, como el socket de Docker con el
-## daemon parado, si se puede.)
+## Al instalar se quitan las vigilancias (-w y -F path=) cuyo directorio padre
+## no existe en este equipo: auditctl dejaria de cargar las reglas siguientes al
+## llegar a una. (Vigilar un fichero que aun no existe, como el socket de Docker
+## con el daemon parado, si se puede.) Por eso no se vigila nada bajo /run que
+## cree un servicio al arrancar: auditd carga las reglas antes que el.
 ## Aplicar: augenrules --load. Consultar: ausearch -i -k fedsec-docker (o
 ## cualquier otra clave de abajo). Sin "-e 2": las reglas se pueden recargar.
 ## "Old style watch rules are slower" al cargar es solo un aviso de audit 4.
+## Las vigilancias de un directorio cubren tambien sus subdirectorios.
 
 ## Vaciar antes de cargar: el kernel conserva las reglas al parar auditd y
 ## volver a anadirlas falla ("Rule exists"). augenrules sube el -D al principio
@@ -16,19 +18,51 @@
 -w /run/docker.sock -k fedsec-docker
 -w /etc/docker -p wa -k fedsec-docker
 
+## Podman: policy.json decide si se comprueba la firma de las imagenes (bootc
+## y rpm-ostree tambien la usan para la imagen del sistema), registries.conf y
+## registries.d de donde se bajan, y containers/systemd las unidades Quadlet que
+## arrancan contenedores de root con el equipo.
+-w /etc/containers -p wa -k fedsec-podman
+## Podman como root: podman con sudo, Quadlet del sistema, podman-auto-update.
+## Los contenedores rootless (toolbox, los de cada usuario) no dejan rastro
+## aqui. El socket de root (/run/podman/podman.sock) no se puede vigilar (lo
+## crea podman.socket despues de auditd); habilitarlo queda en fedsec-arranque.
+-a always,exit -F path=/usr/bin/podman -F perm=x -F euid=0 -k fedsec-podman
+
 ## Privilegios y cuentas
 -w /etc/sudoers -p wa -k fedsec-privilegios
 -w /etc/sudoers.d -p wa -k fedsec-privilegios
+## polkit: una regla en rules.d puede dar a cualquiera lo que hoy pide la
+## contrasena de administrador (unidades de systemd, firewalld, discos, rpm-ostree)
+-w /etc/polkit-1 -p wa -k fedsec-privilegios
 -w /etc/passwd -p wa -k fedsec-cuentas
 -w /etc/shadow -p wa -k fedsec-cuentas
 -w /etc/group -p wa -k fedsec-cuentas
 -w /etc/gshadow -p wa -k fedsec-cuentas
+-w /etc/login.defs -p wa -k fedsec-cuentas
+-w /etc/nsswitch.conf -p wa -k fedsec-cuentas
 -w /etc/pam.d -p wa -k fedsec-cuentas
+-w /etc/authselect -p wa -k fedsec-cuentas
+-w /etc/security -p wa -k fedsec-cuentas
+-w /etc/sssd -p wa -k fedsec-cuentas
+## Los rangos de UID de cada usuario para los contenedores rootless de podman:
+## ampliarlos da a un usuario mas identidades de las que le tocan
+-w /etc/subuid -p wa -k fedsec-cuentas
+-w /etc/subgid -p wa -k fedsec-cuentas
 
 ## Acceso remoto
 -w /etc/ssh/sshd_config -p wa -k fedsec-ssh
 -w /etc/ssh/sshd_config.d -p wa -k fedsec-ssh
 -w /root/.ssh -p wa -k fedsec-ssh
+
+## Inicio de sesion grafico: autologin y guiones que corren como root al
+## abrir la pantalla (Plasma Login de KDE, SDDM, GDM)
+-w /etc/plasmalogin.conf -p wa -k fedsec-sesion
+-w /etc/plasmalogin.conf.d -p wa -k fedsec-sesion
+-w /etc/plasmalogin -p wa -k fedsec-sesion
+-w /etc/sddm.conf -p wa -k fedsec-sesion
+-w /etc/sddm.conf.d -p wa -k fedsec-sesion
+-w /etc/gdm -p wa -k fedsec-sesion
 
 ## Criptografia: las CA de confianza y las politicas son lo que decide que
 ## conexiones se aceptan (una CA metida a mano cifra el trafico de todos)
@@ -38,15 +72,81 @@
 ## SELinux: quien pueda escribir aqui apaga el control de acceso obligatorio
 -w /etc/selinux -p wa -k fedsec-selinux
 
-## Firewall, arranque y tareas programadas
+## Firewall: la configuracion permanente de firewalld (zonas, politicas,
+## reglas directas, lockdown) y la de nftables.service. Los cambios en caliente
+## (firewall-cmd sin --permanent, plasma-firewall por D-Bus, las redes de
+## podman) no tocan ficheros: el kernel los anota como NETFILTER_CFG sin clave,
+## ausearch -i -m NETFILTER_CFG
+-w /etc/firewalld -p wa -k fedsec-firewall
+-w /etc/sysconfig/firewalld -p wa -k fedsec-firewall
+-w /etc/nftables -p wa -k fedsec-firewall
+-w /etc/sysconfig/nftables.conf -p wa -k fedsec-firewall
 -w /etc/ufw -p wa -k fedsec-firewall
+## Quien usa firewall-cmd (no lo que hace el propio equipo desde un timer)
+-a always,exit -F path=/usr/bin/firewall-cmd -F perm=x -F auid!=unset -k fedsec-firewall
+
+## Red: conexiones y VPN de NetworkManager (dispatcher.d corre guiones como
+## root en cada cambio de red), DNS (resolved, /etc/hosts), WireGuard y lo que
+## anuncia Avahi en la red local
+-w /etc/NetworkManager -p wa -k fedsec-red
+-w /etc/systemd/resolved.conf -p wa -k fedsec-red
+-w /etc/systemd/resolved.conf.d -p wa -k fedsec-red
+-w /etc/hosts -p wa -k fedsec-red
+-w /etc/wireguard -p wa -k fedsec-red
+-w /etc/avahi -p wa -k fedsec-red
+
+## Paquetes: repositorios y sus claves de firma (dnf y rpm-ostree), los
+## remotos de ostree/bootc y los de Flatpak del sistema
+-w /etc/yum.repos.d -p wa -k fedsec-paquetes
+-w /etc/pki/rpm-gpg -p wa -k fedsec-paquetes
+-w /etc/dnf -p wa -k fedsec-paquetes
+-w /etc/ostree -p wa -k fedsec-paquetes
+-w /etc/rpm-ostreed.conf -p wa -k fedsec-paquetes
+-w /etc/flatpak -p wa -k fedsec-paquetes
+-w /var/lib/flatpak/repo/config -p wa -k fedsec-paquetes
+
+## Arranque, persistencia y tareas programadas: unidades de systemd del
+## sistema y de todos los usuarios, tmpfiles y udev (crean ficheros o ejecutan
+## programas como root), precarga de bibliotecas, montajes y el entorno de
+## todas las sesiones
 -w /etc/systemd/system -p wa -k fedsec-arranque
+-w /etc/systemd/user -p wa -k fedsec-arranque
+-w /etc/tmpfiles.d -p wa -k fedsec-arranque
+-w /etc/udev/rules.d -p wa -k fedsec-arranque
+-w /etc/ld.so.preload -p wa -k fedsec-arranque
+-w /etc/ld.so.conf.d -p wa -k fedsec-arranque
+-w /etc/profile.d -p wa -k fedsec-arranque
+-w /etc/fstab -p wa -k fedsec-arranque
 -w /etc/sysctl.d -p wa -k fedsec-arranque
 -w /etc/modprobe.d -p wa -k fedsec-arranque
 -w /etc/cron.d -p wa -k fedsec-cron
 -w /etc/cron.daily -p wa -k fedsec-cron
 -w /etc/cron.weekly -p wa -k fedsec-cron
 -w /var/spool/cron -p wa -k fedsec-cron
+
+## Servicios: TuneD ejecuta como root los guiones de sus perfiles; CUPS decide
+## quien administra la impresora y cups-browsed que impresoras de la red se
+## anaden solas. Los ficheros de estado que TuneD reescribe al cambiar de perfil
+## de energia van primero con "never" para que no llenen el registro.
+-a never,exit -F path=/etc/tuned/active_profile -F perm=wa
+-a never,exit -F path=/etc/tuned/profile_mode -F perm=wa
+-a never,exit -F path=/etc/tuned/post_loaded_profile -F perm=wa
+-a never,exit -F path=/etc/tuned/ppd_base_profile -F perm=wa
+-a never,exit -F path=/etc/tuned/bootcmdline -F perm=wa
+-w /etc/tuned -p wa -k fedsec-servicios
+-w /etc/cups/cupsd.conf -p wa -k fedsec-servicios
+-w /etc/cups/cups-files.conf -p wa -k fedsec-servicios
+-w /etc/cups/cups-browsed.conf -p wa -k fedsec-servicios
+
+## Registro: quien apaga o recorta el journal o cambia las reglas de auditd
+-w /etc/systemd/journald.conf -p wa -k fedsec-registro
+-w /etc/systemd/journald.conf.d -p wa -k fedsec-registro
+-w /etc/audit -p wa -k fedsec-registro
+-a always,exit -F path=/usr/sbin/auditctl -F perm=x -k fedsec-registro
+
+## Hora: con la hora cambiada caducan o reviven certificados y el registro
+## miente. chronyd ajusta con adjtimex (no se anota); estas son las de saltar
+-w /etc/chrony.conf -p wa -k fedsec-tiempo
 
 ## fedsec: si alguien toca su configuracion o sus copias, se entera el informe
 -w /etc/fedsec -p wa -k fedsec-propio
@@ -63,3 +163,10 @@
 ## Programas que un usuario ejecuta como root (con sudo, su o un binario SUID)
 -a always,exit -F arch=b64 -S execve -C uid!=euid -F euid=0 -k fedsec-root
 -a always,exit -F arch=b32 -S execve -C uid!=euid -F euid=0 -k fedsec-root
+## run0 no es SUID: pide a systemd que arranque la orden, que ya nace como
+## root y no la ve la regla de arriba
+-a always,exit -F path=/usr/bin/run0 -F perm=x -k fedsec-root
+
+## Cambios de la hora del sistema
+-a always,exit -F arch=b64 -S settimeofday,clock_settime -k fedsec-tiempo
+-a always,exit -F arch=b32 -S settimeofday,clock_settime -k fedsec-tiempo

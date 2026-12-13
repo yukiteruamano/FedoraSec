@@ -200,6 +200,53 @@ test_logging_audit_rules_drop_missing_parents() {
   assert_contains "generador: el padre de /etc/crypto-policies es /etc, que si existe => se queda" \
     "-w /etc/crypto-policies" "$rules"
   assert_contains "generador: las de llamadas al sistema no se filtran" "-S execve -C uid!=euid -F euid=0" "$rules"
+  assert_eq "generador: sin /usr/bin => se quita la de podman (-F path=)" 0 "$(grep -c 'path=/usr/bin/podman' <<<"$rules" || true)"
+  assert_eq "generador: sin /etc/tuned => se quitan sus never" 0 "$(grep -c 'never,exit' <<<"$rules" || true)"
+  assert_contains "generador: /etc/tuned cuelga de /etc => se vigila" "-w /etc/tuned -p wa -k fedsec-servicios" "$rules"
+  mkdir -p "$root/usr/bin" "$root/etc/tuned"
+  rules=$(FEDSEC_SYSROOT="$root" logging_audit_rules x "$PROJECT/configs")
+  assert_contains "generador: con /usr/bin => podman como root" \
+    "-a always,exit -F path=/usr/bin/podman -F perm=x -F euid=0 -k fedsec-podman" "$rules"
+  assert_contains "generador: con /usr/bin => run0" "-F path=/usr/bin/run0 -F perm=x -k fedsec-root" "$rules"
+  assert_eq "generador: con /etc/tuned => los never de su estado" 5 "$(grep -c 'never,exit -F path=/etc/tuned/' <<<"$rules" || true)"
+  assert_eq "generador: los never van antes que la vigilancia de /etc/tuned" \
+    "-w /etc/tuned -p wa -k fedsec-servicios" "$(grep -A1 'path=/etc/tuned/bootcmdline' <<<"$rules" | tail -n1)"
+}
+
+test_logging_audit_rules_podman_firewall_services() {
+  local rules
+  rules=$(cat "$PROJECT/configs/audit-rules")
+  assert_contains "audit-rules: configuracion de podman y Quadlet" "-w /etc/containers -p wa -k fedsec-podman" "$rules"
+  assert_contains "audit-rules: rangos rootless" "-w /etc/subuid -p wa -k fedsec-cuentas" "$rules"
+  assert_contains "audit-rules: firewalld permanente" "-w /etc/firewalld -p wa -k fedsec-firewall" "$rules"
+  assert_contains "audit-rules: quien usa firewall-cmd" "-F path=/usr/bin/firewall-cmd -F perm=x -F auid!=unset -k fedsec-firewall" "$rules"
+  assert_contains "audit-rules: NetworkManager" "-w /etc/NetworkManager -p wa -k fedsec-red" "$rules"
+  assert_contains "audit-rules: polkit" "-w /etc/polkit-1 -p wa -k fedsec-privilegios" "$rules"
+  assert_contains "audit-rules: repos y remotos de ostree" "-w /etc/ostree -p wa -k fedsec-paquetes" "$rules"
+  assert_contains "audit-rules: Plasma Login" "-w /etc/plasmalogin.conf -p wa -k fedsec-sesion" "$rules"
+  assert_contains "audit-rules: las reglas de auditd" "-w /etc/audit -p wa -k fedsec-registro" "$rules"
+  assert_contains "audit-rules: saltos de hora" "-S settimeofday,clock_settime -k fedsec-tiempo" "$rules"
+  assert_eq "audit-rules: nada bajo /run salvo el socket de Docker" "-w /run/docker.sock -k fedsec-docker" \
+    "$(grep -E '^-[wa].*[ =]/run/' "$PROJECT/configs/audit-rules")"
+  assert_eq "audit-rules: toda regla que anota termina en una clave fedsec-" 0 \
+    "$(grep -E '^-' "$PROJECT/configs/audit-rules" | grep -cvE '^-D$|^-a never,exit|-k fedsec-[a-z]+$' || true)"
+  assert_eq "audit-rules: ninguna regla duplicada" "" "$(grep -E '^-' "$PROJECT/configs/audit-rules" | sort | uniq -d)"
+}
+
+test_logging_audit_task_never() {
+  local root="$WORK/lg-never" out
+  mkdir -p "$root/usr/sbin" "$root/etc/audit/rules.d"
+  install -m 0755 /dev/null "$root/usr/sbin/auditd"
+  printf -- '-D\n' >"$root/etc/audit/rules.d/50-fedsec.rules"
+  printf -- '-D\n-b 8192\n' >"$root/etc/audit/rules.d/audit.rules"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_eq "auditd: sin task,never => nada que avisar" 0 "$(grep -c 'task,never' <<<"$out" || true)"
+  printf -- '-D\n-a task,never\n' >"$root/etc/audit/rules.d/audit.rules"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_contains "auditd: -a task,never => WARN" '[WARN] audit.rules en /etc/audit/rules.d tiene "-a task,never"' "$out"
+  printf -- '## -a never,task comentado\n' >"$root/etc/audit/rules.d/audit.rules"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_eq "auditd: comentado no cuenta" 0 "$(grep -c 'task,never' <<<"$out" || true)"
 }
 
 test_logging_systemd_units_are_valid() {
