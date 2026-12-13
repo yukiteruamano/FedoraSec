@@ -266,7 +266,7 @@ desktop_audit_polkit() {
   # Formato antiguo (.pkla), que Fedora 45 todavia lee si esta polkit-pkla-compat
   dir="$(sysroot_path /etc/polkit-1/localauthority)"
   if [[ -d "$dir" && -r "$dir" ]]; then
-    loose=$(grep -rlE '^[[:space:]]*AllowAny[[:space:]]*=[[:space:]]*yes' "$dir" 2>/dev/null | paste -sd' ' -)
+    loose=$({ grep -rlE '^[[:space:]]*AllowAny[[:space:]]*=[[:space:]]*yes' "$dir" 2>/dev/null || true; } | paste -sd" " -)
     if [[ -n "$loose" ]]; then
       report_fail "regla .pkla de polkit que permite cualquier accion sin contrasena: $loose"
     fi

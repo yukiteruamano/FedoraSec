@@ -319,7 +319,7 @@ ssh_precheck() {
 ssh_audit_crypto() {
   local lines
   [[ -r "$1" ]] || return 0
-  lines=$(grep -inE '^[[:space:]]*(ciphers|macs|kexalgorithms|hostkeyalgorithms)[[:space:]=]' "$1" | cut -d: -f1 | paste -sd, -)
+  lines=$({ grep -inE '^[[:space:]]*(ciphers|macs|kexalgorithms|hostkeyalgorithms)[[:space:]=]' "$1" || true; } | cut -d: -f1 | paste -sd, -)
   if [[ -n "$lines" ]]; then
     report_warn "${1#"$FEDSEC_SYSROOT"} fija Ciphers/MACs/KexAlgorithms/HostKeyAlgorithms (lineas $lines): en Fedora los pone crypto-policies, y como el drop-in se lee antes, su lista sustituye a la de la politica del sistema. Quita esas lineas (fedsec install --apply ssh)"
   fi

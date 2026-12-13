@@ -116,14 +116,14 @@ firewall_zone_record() {
   file=$(firewall_zone_xml_file "$zone")
   [[ -n "$file" ]] || return 0
   target=$(sed -n 's/.*<zone[^>]*target="\([^"]*\)".*/\1/p' "$file" | head -n1)
-  services=$(grep -oE '<service[[:space:]]+name="[^"]+"' "$file" |
+  services=$({ grep -oE '<service[[:space:]]+name="[^"]+"' "$file" || true; } |
     sed 's/.*name="//; s/"$//' | tr '\n' ' ' | sed 's/ *$//')
   # protocolo y puerto pueden ir en cualquier orden en el XML
-  ports=$(grep -oE '<port[^>]*>' "$file" | while IFS= read -r tag; do
+  ports=$({ grep -oE '<port[^>]*>' "$file" || true; } | while IFS= read -r tag; do
     printf '%s/%s\n' "$(sed -n 's/.*[^a-z]port="\([^"]*\)".*/\1/p' <<<"$tag")" \
       "$(sed -n 's/.*protocol="\([^"]*\)".*/\1/p' <<<"$tag")"
   done | tr '\n' ' ' | sed 's/ *$//')
-  interfaces=$(grep -oE '<interface[[:space:]]+name="[^"]+"' "$file" |
+  interfaces=$({ grep -oE '<interface[[:space:]]+name="[^"]+"' "$file" || true; } |
     sed 's/.*name="//; s/"$//' | tr '\n' ' ' | sed 's/ *$//')
   printf '%s|%s|%s|%s|%s\n' "$zone" "$target" "$services" "$ports" "$interfaces"
 }
