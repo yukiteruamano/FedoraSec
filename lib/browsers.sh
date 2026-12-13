@@ -15,6 +15,12 @@
 # los ids de Flathub (com.google.Chrome, org.chromium.Chromium, com.brave.Browser):
 # los de tools/chromium-ciphers.sh.
 #
+# Firefox y Thunderbird (del sistema o de Flatpak): tools/mozilla-ciphers.sh
+# hace lo mismo en el user.js de cada perfil, salvo donde ya llega la politica
+# DisabledCiphers de fedsec (/etc/firefox, /etc/thunderbird o la extension
+# systemconfig del Firefox de Flatpak). El Thunderbird de Flatpak no lee
+# ninguna politica de fuera: esta es la unica forma de quitarle esas suites.
+#
 # Fedora aplica su politica criptografica a NSS (el TLS de Firefox), asi que un
 # security.tls.version.min mas bajo que la politica del sistema no se obedece:
 # lo avisa browsers_audit_crypto_policies.
@@ -54,7 +60,8 @@ browsers_run() {
   if [[ "$flag" != --check ]]; then argv+=(--no-hints); fi
   # Solo leer, o trabajar sobre otra raiz (--root): directamente
   if [[ "$flag" == --check ]] || ! is_live_system; then
-    HOME=$(sysroot_path "$home") CHROMIUM_CIPHERS_ALLOW_ROOT=1 "${argv[@]}"
+    HOME=$(sysroot_path "$home") CHROMIUM_CIPHERS_ALLOW_ROOT=1 MOZILLA_CIPHERS_ALLOW_ROOT=1 \
+      MOZILLA_CIPHERS_ROOT=$FEDSEC_SYSROOT "${argv[@]}"
   elif is_root && [[ "$name" != root ]]; then
     su -s /bin/bash - "$name" -c "$(printf '%q ' "${argv[@]}")"
   elif [[ "$name" == "$(id -un)" ]]; then
@@ -68,16 +75,21 @@ browsers_run() {
 # Navegadores que han quedado pendientes en el ultimo browsers_cmd
 BROWSERS_PENDING=0
 
-# usage: browsers_cmd TOOL ACCION(check|apply|undo) [USUARIO...] -> deja en
-# BROWSERS_PENDING cuantos usuarios tienen algun navegador pendiente (no lo
-# devuelve como codigo de salida: ver install_components)
+# usage: browsers_cmd TOOL[:TOOL...] ACCION(check|apply|undo) [USUARIO...] ->
+# deja en BROWSERS_PENDING cuantos usuarios tienen algun navegador pendiente
+# (no lo devuelve como codigo de salida: ver install_components)
 browsers_cmd() {
-  local tool=$1 action=$2 name home flag list pending=0
+  local action=$2 tool name home flag list pending=0 bad
   BROWSERS_PENDING=0
-  local -a users=()
+  local -a users=() tools=()
+  IFS=: read -ra tools <<<"$1"
   shift 2
-  [[ -x "$tool" ]] || die "falta $tool: la copia de fedsec esta incompleta"
-  command -v python3 >/dev/null 2>&1 || die "hace falta python3 para leer el \"Local State\" de los navegadores"
+  for tool in "${tools[@]}"; do
+    [[ -x "$tool" ]] || die "falta $tool: la copia de fedsec esta incompleta"
+    if [[ "$tool" == *chromium-ciphers.sh ]] && ! command -v python3 >/dev/null 2>&1; then
+      die "hace falta python3 para leer el \"Local State\" de los navegadores"
+    fi
+  done
   case "$action" in
     check) flag=--check ;;
     apply) flag='' ;;
@@ -96,7 +108,11 @@ browsers_cmd() {
     home=${name#*$'\t'}
     name=${name%%$'\t'*}
     log_info "$name:"
-    browsers_run "$tool" "$flag" "$name" "$home" </dev/null || pending=$((pending + 1))
+    bad=0
+    for tool in "${tools[@]}"; do
+      browsers_run "$tool" "$flag" "$name" "$home" </dev/null || bad=1
+    done
+    pending=$((pending + bad))
   done
   if [[ "$action" == check ]] && ((pending)); then
     log_info ""
@@ -184,4 +200,29 @@ browsers_audit() {
   done < <(browsers_users)
   ((found)) || report_info "ningun Chrome, Chromium ni Brave con perfil creado (del sistema o de Flatpak)"
   browsers_audit_crypto_policies "$(sysroot_path /etc/firefox/policies/policies.json)"
+}
+
+# usage: browsers_audit_mozilla TOOL -> estado por usuario y perfil de Firefox
+# y Thunderbird. Seccion aparte: la de Chromium conserva su nombre, que es lo
+# que compara "audit --save".
+browsers_audit_mozilla() {
+  local tool=$1 name home line text found=0
+  [[ -x "$tool" ]] || return 0
+  section "Firefox y Thunderbird (suites TLS, por usuario)"
+  is_root || report_skip "sin root solo se ven los perfiles de tu usuario"
+  while IFS=$'\t' read -r name home; do
+    [[ -r "$(sysroot_path "$home")" ]] || continue
+    while IFS= read -r line; do
+      text=${line#*]}
+      text=${text#"${text%%[![:space:]]*}"}
+      case "$line" in
+        *'[OK]'*) report_pass "$name: $text" ;;
+        *'[FALTA]'*) report_warn "$name: $text: fedsec browsers --apply" ;;
+        *'[ERROR]'*) report_warn "$name: $text" ;;
+        *) continue ;;
+      esac
+      found=1
+    done < <(HOME=$(sysroot_path "$home") MOZILLA_CIPHERS_ROOT=$FEDSEC_SYSROOT "$tool" --check 2>/dev/null || true)
+  done < <(browsers_users)
+  ((found)) || report_info "ningun Firefox ni Thunderbird con perfil creado (del sistema o de Flatpak)"
 }

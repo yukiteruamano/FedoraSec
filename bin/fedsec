@@ -6,6 +6,7 @@ FEDSEC_HOME=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 readonly FEDSEC_HOME
 readonly CONFIGS_DIR="$FEDSEC_HOME/configs"
 readonly BROWSERS_TOOL="$FEDSEC_HOME/tools/chromium-ciphers.sh"
+readonly MOZILLA_TOOL="$FEDSEC_HOME/tools/mozilla-ciphers.sh"
 
 # Los modulos se cargan por glob: common.sh primero (define el informe y las
 # rutas) y despues lib/ y lib/fedora/. Anadir un modulo es dejar el fichero.
@@ -126,12 +127,16 @@ Comandos:
                               install. Guarda el estado actual: se deshace con
                               rollback <id>.
   browsers [--check | --apply | --undo] [usuario...]
-                              Chrome, Chromium y Brave (del sistema o de Flatpak, se
-                              detectan solos): suites TLS debiles de cada usuario.
-                              --check (o sin opcion) muestra el estado, --apply
-                              las desactiva y --undo las devuelve. Como root, para todos los usuarios
-                              (o los que se nombren); sin root, solo el tuyo. Con
-                              los navegadores cerrados.
+                              Chrome, Chromium, Brave, Firefox y Thunderbird (del
+                              sistema o de Flatpak, se detectan solos): suites TLS
+                              debiles de cada usuario. --check (o sin opcion)
+                              muestra el estado, --apply las desactiva y --undo las
+                              devuelve. Como root, para todos los usuarios (o los
+                              que se nombren); sin root, solo el tuyo. Con los
+                              navegadores cerrados. En Firefox y Thunderbird va en
+                              el user.js de cada perfil, salvo si ya lee la
+                              politica de fedsec (install mozilla); es la unica
+                              forma con el Thunderbird de Flatpak.
   help                        Esta ayuda.
 
 Componentes: ${INSTALL_COMPONENTS[*]} (por defecto, todos)
@@ -183,7 +188,10 @@ audit_run() {
     kconfig) kconfig_audit "$CONFIGS_DIR" ;;
     crypto) crypto_audit ;;
     cmdline) cmdline_audit ;;
-    browsers) browsers_audit "$BROWSERS_TOOL" ;;
+    browsers)
+      browsers_audit "$BROWSERS_TOOL"
+      browsers_audit_mozilla "$MOZILLA_TOOL"
+      ;;
     system) system_audit "$CONFIGS_DIR" ;;
     ssh)
       ssh_audit "$CONFIGS_DIR/sshd-hardening.conf"
@@ -338,7 +346,7 @@ cmd_browsers() {
   if [[ "$action" == check ]]; then check_trusted_home 0; else check_trusted_home 1; fi
   # Sin "||": desactivaria set -e dentro (ver install_components)
   BROWSERS_PENDING=0
-  browsers_cmd "$BROWSERS_TOOL" "$action" "${names[@]}"
+  browsers_cmd "$BROWSERS_TOOL:$MOZILLA_TOOL" "$action" "${names[@]}"
   ((BROWSERS_PENDING == 0)) || quit 1
 }
 

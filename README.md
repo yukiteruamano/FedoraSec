@@ -32,6 +32,7 @@ final de un fichero existente dejando comentado lo anterior.
 install.sh                 instala, actualiza, comprueba o desinstala fedsec en /opt/fedsec
 completions/               completado para bash (fedsec.bash) y zsh (_fedsec)
 tools/chromium-ciphers.sh  quita las suites TLS débiles de Chrome, Chromium y Brave (por usuario)
+tools/mozilla-ciphers.sh   lo mismo en Firefox y Thunderbird, del sistema o de Flatpak (user.js de cada perfil, salvo si ya llega la política)
 bin/fedsec                 CLI: audit | kconfig | diff | install | list-backups | rollback | restore | browsers
 lib/platform.sh            lo único que cambia entre tradicional y atómica (systemctl, kargs, rpm, restorecon)
 lib/fedora/                lo que solo existe en Fedora (crypto-policies, resolved, dnf5/rpm-ostree, SELinux)
@@ -165,6 +166,18 @@ desktop networkmanager dns selinux deep
 ```
 
 `deep` (world-writable, SUID, binarios sin paquete) solo se hace con `--deep`.
+
+`browsers` son dos secciones por usuario. La de Chrome, Chromium y Brave mira
+el `Local State` de cada uno. La de Firefox y Thunderbird mira cada perfil de
+`profiles.ini`: `~/.mozilla/firefox` o `~/.config/mozilla/firefox`,
+`~/.thunderbird` y los de Flatpak en `~/.var/app/<id>`. Un perfil está bien
+si la aplicación lee la política de fedsec (`DisabledCiphers`, desde
+`/etc/firefox`, `/etc/thunderbird` o la extensión `systemconfig` del Firefox
+de Flatpak) o si su `user.js` desactiva las mismas 11 suites. `fedsec
+browsers --apply` escribe ese bloque, y `--undo` lo quita junto con las líneas
+que la aplicación copió a `prefs.js` (eso necesita la aplicación cerrada). Es
+la única forma de quitárselas al Thunderbird de Flatpak, que no lee ninguna
+política de fuera.
 
 ## Garantías del instalador
 

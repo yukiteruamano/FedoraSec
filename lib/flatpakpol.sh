@@ -221,7 +221,7 @@ flatpak_audit_thunderbird() {
       desktop_thunderbird_report "Thunderbird de Flatpak ($id, $branch)" "$file" "$(sysroot_path "$file")"
       continue
     fi
-    report_info "Thunderbird de Flatpak ($id, $branch) no admite politicas del equipo: su paquete no declara extension systemconfig (Firefox si), solo lee las que trae dentro (/app/lib/thunderbird/distribution, de solo lectura) y el sandbox no ve /etc/thunderbird. fedsec no puede imponerle TLS 1.2, el DNS del sistema, la telemetria apagada ni el origen de las extensiones: ajustalo a mano (Ajustes > Privacidad y seguridad), o usa el Thunderbird del sistema ($(pkg_install_hint thunderbird)), que lee /etc/thunderbird/policies (fedsec install --apply mozilla)"
+    report_info "Thunderbird de Flatpak ($id, $branch) no admite politicas del equipo: su paquete no declara extension systemconfig (Firefox si), solo lee las que trae dentro (/app/lib/thunderbird/distribution, de solo lectura) y el sandbox no ve /etc/thunderbird. fedsec no puede imponerle por politica el DNS del sistema, la telemetria apagada ni el origen de las extensiones: ajustalo a mano (Ajustes > Privacidad y seguridad), o usa el Thunderbird del sistema ($(pkg_install_hint thunderbird)), que lee /etc/thunderbird/policies (fedsec install --apply mozilla). Las suites TLS debiles si se le quitan, en el user.js de cada perfil: fedsec browsers --apply"
   done < <(flatpak_thunderbird_targets)
 }
 

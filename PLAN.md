@@ -120,7 +120,12 @@ Flatpak no declara ninguna (sus políticas van dentro de
 `/app/lib/thunderbird/distribution`, de solo lectura, y el sandbox no ve
 `/etc/thunderbird`). Si algún día la declara, fedsec la usa sola: lee el
 `metadata` de la app. Mientras tanto, la única forma de que lleve política es
-el Thunderbird del sistema.
+el Thunderbird del sistema. Lo que sí se le puede quitar son las suites TLS
+débiles, por perfil: `tools/mozilla-ciphers.sh` (`fedsec browsers --apply`)
+pone en `user.js` las mismas preferencias `security.ssl3.*` que la política
+`DisabledCiphers` (comprobado en su `Policies.sys.mjs`, que usa
+`setAndLockPref`). No pasa por `install` por lo mismo que el de Chromium: es
+estado del usuario, no del sistema.
 
 **Parámetros de arranque: aguantan las actualizaciones.** Comprobado en el
 código: rpm-ostree copia los kargs del despliegue pendiente o del arrancado a

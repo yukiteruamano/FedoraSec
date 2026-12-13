@@ -19,7 +19,8 @@ readonly REQUIRED_CONFIGS=(
   mozilla-policies.json modprobe-hardening.conf sshd-hardening.conf
   ssh-client-hardening.conf docker-daemon.json resolved-fedsec.conf
   firefox-policies.json chromium-policies.json sudoers-hardening audit-rules
-  fedsec-cron nm-privacy.conf postfix-local.cf
+  fedsec-cron nm-privacy.conf postfix-local.cf podman-fedsec.conf
+  fedsec-podman-prune.service fedsec-podman-prune.timer
 )
 # FEDSEC_INSTALL_TEST=1 (solo para los tests): permite instalar sin root y
 # fuera de /opt. El resultado NO es de root y por tanto no es de confianza.
@@ -106,7 +107,9 @@ check_source() {
   for file in fedsec.bash _fedsec; do
     [[ -f "$SRC/completions/$file" ]] || die "falta $SRC/completions/$file: el origen esta incompleto, no se instala nada"
   done
-  [[ -f "$SRC/tools/chromium-ciphers.sh" ]] || die "falta $SRC/tools/chromium-ciphers.sh: el origen esta incompleto, no se instala nada"
+  for file in chromium-ciphers.sh mozilla-ciphers.sh; do
+    [[ -f "$SRC/tools/$file" ]] || die "falta $SRC/tools/$file: el origen esta incompleto, no se instala nada"
+  done
   for file in "$SRC/bin/fedsec" "$SRC"/lib/*.sh "$SRC"/lib/fedora/*.sh "$SRC/completions/fedsec.bash" "$SRC/install.sh" "$SRC"/tools/*.sh; do
     bash -n "$file" || die "$file tiene errores de sintaxis: no se instala nada"
   done
@@ -238,6 +241,9 @@ Para escribir solo "fedsec" y tener completado con el tabulador:
 
 Chrome, Chromium y Brave (cada usuario, con SU usuario y el navegador cerrado):
   $PREFIX/tools/chromium-ciphers.sh
+Firefox y Thunderbird, tambien de Flatpak (cada usuario, con SU usuario):
+  $PREFIX/tools/mozilla-ciphers.sh
+(o, como root y para todos: fedsec browsers --apply)
 
 Comprobar la instalacion mas adelante:  $PREFIX/install.sh --check
 Desinstalar:                           $PREFIX/install.sh --uninstall

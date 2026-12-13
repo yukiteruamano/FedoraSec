@@ -203,8 +203,16 @@ Aprobado si `toolbox list` (o `distrobox list`) enseña los mismos contenedores
 que antes: la limpieza solo borra imágenes que no usa ningún contenedor.
 
 Firefox y Thunderbird salen igual del sistema que de Flatpak. El Thunderbird de
-Flatpak sale como INFO: no lee políticas de fuera, así que fedsec no puede
-ponérselas.
+Flatpak sale como INFO en el escritorio: no lee políticas de fuera. Sus suites
+TLS débiles se quitan por perfil, igual que las de Chrome y Brave:
+
+```bash
+sudo /opt/fedsec/bin/fedsec audit --only browsers   # una sección por Chromium y otra por Mozilla
+sudo /opt/fedsec/bin/fedsec browsers --apply        # user.js de cada perfil que no lea la política
+```
+
+Aprobado si, tras reiniciar Thunderbird, `about:config` muestra
+`security.ssl3.rsa_aes_128_sha` a `false`.
 
 Criptografía: el informe explica la política actual y da la orden de
 `DEFAULT:NO-SHA1`. Es el paso razonable antes de `FUTURE`; tras aplicarlo,
