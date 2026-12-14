@@ -198,13 +198,15 @@ case "$1" in
     printf 'public (default, active)\n  target: default\n  services: ssh mdns dhcpv6-client\n  ports: \n  interfaces: enp1s0\n' ;;
 esac
 EOF
-  chmod +x "$stubs/firewall-cmd"
+  # nmcli falso: wlp2s0 es del perfil "Wi-Fi casa"
+  printf '#!/bin/sh\n[ "$5" = wlp2s0 ] && echo "Wi-Fi casa"\nexit 0\n' >"$stubs/nmcli"
+  chmod +x "$stubs/firewall-cmd" "$stubs/nmcli"
   out=$(PATH="$stubs:$PATH" FEDSEC_SYSROOT='' firewall_audit_active)
   assert_contains "firewall: zona activa con rangos => WARN" \
-    "[WARN] la zona FedoraWorkstation abre puertos enteros (1025-65535/udp 1025-65535/tcp) y tiene interfaces: wlp2s0" "$out"
-  assert_contains "firewall: dice como sacar la conexion de esa zona" \
-    "nmcli connection modify CONEXION connection.zone public" "$out"
-  assert_eq "firewall: la zona public no se avisa" 0 "$(grep -c 'la zona public' <<<"$out" || true)"
+    "[WARN] wlp2s0 esta en la zona FedoraWorkstation (abre 1025-65535/udp 1025-65535/tcp; servicios: dhcpv6-client ssh samba-client) y no en la de por defecto (public)" "$out"
+  assert_contains "firewall: dice como devolver el perfil a la zona por defecto" \
+    'nmcli connection modify "Wi-Fi casa" connection.zone ""' "$out"
+  assert_eq "firewall: la interfaz de la zona por defecto no se avisa" 0 "$(grep -c 'enp1s0 esta' <<<"$out" || true)"
 }
 
 test_fd_firewall_ufw_off() {

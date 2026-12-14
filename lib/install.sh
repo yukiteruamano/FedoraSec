@@ -10,24 +10,27 @@
 #            demas se conserva
 
 readonly INSTALL_COMPONENTS=(sysctl mozilla chromium modprobe ssh ssh-client
-  sudoers docker podman auditd cron)
+  sudoers docker podman journald coredump auditd cron)
 # Solo si se nombran: cambian como resuelve nombres el equipo (dns) o con que
 # MAC y direcciones IPv6 sale a la red (networkmanager), o a quien llega el
 # correo del sistema (postfix), los puertos de NFS (nfs) o en que interfaces
-# responde mDNS (avahi). cmdline y crypto tampoco van por defecto: no escriben
+# responde mDNS (avahi), ni el cortafuegos (firewall: deja la entrada en DROP,
+# asi que lo que escuchaba en la red deja de recibir conexiones de fuera).
+# cmdline y crypto tampoco van por defecto: no escriben
 # ficheros, asi que ni la copia de seguridad ni "todo o nada" los cubren.
 # cmdline cambia los parametros de arranque (grubby/rpm-ostree; con cierto
 # hardware, iommu.strict o intel_iommu pueden impedir arrancar) y crypto la
 # politica del sistema (update-crypto-policies, con --crypto-policy).
 # podman-prune borra imagenes (las que no usa ningun contenedor): solo si se pide.
-readonly INSTALL_OPTIONAL=(dns networkmanager postfix nfs avahi podman-prune cmdline crypto)
+readonly INSTALL_OPTIONAL=(dns networkmanager postfix nfs avahi firewall podman-prune cmdline crypto)
 # Politica que aplica "install --apply --crypto-policy POLITICA crypto". Vacia:
 # crypto solo explica (nunca se cambia la politica sin nombrarla)
 INSTALL_CRYPTO_POLICY=
 # Lo que ejecuta el cron semanal (configs/fedsec-cron): la copia de ./install.sh
 readonly INSTALL_TIMER_FEDSEC=/opt/fedsec/bin/fedsec
-# 1 con "install --force": instala ssh aunque nadie tenga claves autorizadas
-# shellcheck disable=SC2034  # lo lee ssh_lockout_guard (lib/ssh.sh)
+# 1 con "install --force": instala ssh aunque nadie tenga claves autorizadas,
+# y firewall aunque se este dentro de una sesion SSH
+# shellcheck disable=SC2034  # lo leen ssh_lockout_guard (lib/ssh.sh) y firewall_precheck
 INSTALL_FORCE=0
 # 1 si install_entry ha escrito algo del componente en curso
 INSTALL_CHANGED=0
@@ -78,7 +81,11 @@ install_targets() {
       printf '%s %s %s\n' sudoers-hardening /etc/sudoers.d/50-fedsec 0440
       printf '%s %s %s %s\n' @privesc_sudoers_edit_main /etc/sudoers - existing
       ;;
-    auditd) printf '%s %s %s\n' @logging_audit_rules "$LOGGING_AUDIT_RULES" 0640 ;;
+    # Y el "-a task,never" de Fedora, comentado: con el no anota ninguna regla
+    auditd)
+      printf '%s %s %s\n' @logging_audit_rules "$LOGGING_AUDIT_RULES" 0640
+      printf '%s %s %s %s\n' @logging_audit_untask "$LOGGING_AUDIT_FEDORA_RULES" - existing
+      ;;
     # Timer de systemd (nativo, no depende de cronie) + la alternativa con cron
     cron)
       printf '%s %s %s\n' fedsec-audit.service /etc/systemd/system/fedsec-audit.service 0644 \
@@ -107,6 +114,15 @@ install_targets() {
     docker) printf '%s %s %s %s\n' docker-daemon.json /etc/docker/daemon.json 0644 keep ;;
     # tope de los logs en fichero (los del journal ya los acota journald)
     podman) printf '%s %s %s\n' podman-fedsec.conf "$PODMAN_FEDSEC_CONF" 0644 ;;
+    journald) printf '%s %s %s\n' journald-fedsec.conf "$LOGGING_JOURNALD_DROPIN" 0644 ;;
+    coredump) printf '%s %s %s\n' coredump-fedsec.conf "$LOGGING_COREDUMP_DROPIN" 0644 ;;
+    # La zona antes que la linea que la hace la de por defecto. fedsec.xml con
+    # keep: si se cambia con firewall-cmd (firewalld la reescribe), no se pisa
+    firewall)
+      printf '%s %s %s %s\n' firewalld-fedsec.xml "$FIREWALL_FEDSEC_XML" 0644 keep \
+        @firewall_trusted_zone "$FIREWALL_TRUSTED_XML" 0644 '' \
+        @firewall_edit_conf "$FIREWALL_CONF" - existing
+      ;;
     # la misma unidad para root (system) y para cada usuario (user)
     podman-prune)
       printf '%s %s %s\n' "$PODMAN_PRUNE.service" "$PODMAN_SYSTEM_UNITS/$PODMAN_PRUNE.service" 0644 \
@@ -165,6 +181,9 @@ install_target_missing() {
     postfix) postfix_installed || printf 'Postfix no esta instalado\n' ;;
     nfs) nfs_client_installed || printf 'nfs-utils no esta instalado\n' ;;
     avahi) avahi_installed || printf 'avahi-daemon no esta instalado\n' ;;
+    firewall) firewall_installed || printf 'firewalld no esta instalado (dnf install firewalld)\n' ;;
+    journald) logging_journald_installed || printf 'systemd-journald no esta (sin systemd)\n' ;;
+    coredump) logging_coredump_installed || printf 'systemd-coredump no esta instalado: los volcados no se guardan con el\n' ;;
   esac | grep .
 }
 
@@ -232,6 +251,7 @@ install_precheck() {
 
     postfix) postfix_precheck "$configs" ;;
     nfs) nfs_precheck "$configs" ;;
+    firewall) firewall_precheck "$configs" ;;
     docker)
       if is_live_system && command -v dockerd >/dev/null 2>&1; then
         dockerd --validate --config-file "$configs/docker-daemon.json" >/dev/null ||
@@ -286,6 +306,13 @@ install_verify() {
         return 1
       fi
       ;;
+    firewall)
+      command -v firewall-cmd >/dev/null 2>&1 && [[ -e "$FIREWALL_CONF" ]] || return 0
+      if ! reason=$(timeout 120 firewall-cmd --check-config 2>&1); then
+        log_error "firewalld no acepta su configuracion permanente (firewall-cmd --check-config: $(tr '\n' ' ' <<<"$reason")): no lo recargues ni lo reinicies hasta corregirlo"
+        return 1
+      fi
+      ;;
     sudoers)
       command -v visudo >/dev/null 2>&1 && [[ -e /etc/sudoers ]] || return 0
       if ! reason=$(visudo -c 2>&1); then
@@ -321,6 +348,9 @@ install_apply() {
       return 0
       ;;
     cmdline) cmdline_apply; return 0 ;;
+    # Tambien sin cambios en los ficheros: un perfil de red puede haber vuelto
+    # a fijar su zona
+    firewall) firewall_apply "$changed"; return 0 ;;
     crypto)
       if [[ -n "$INSTALL_CRYPTO_POLICY" ]]; then
         crypto_apply --apply "$INSTALL_CRYPTO_POLICY"
@@ -335,7 +365,12 @@ install_apply() {
     mozilla) log_info "  aplica al reiniciar Firefox/Thunderbird; compruebalo en about:policies" ;;
     chromium) log_info "  aplica al reiniciar el navegador; compruebalo en chrome://policy (brave://policy en Brave)" ;;
     sudoers) log_info "  validado con visudo -c; aplica a los sudo que se ejecuten a partir de ahora (registro en /var/log/sudo.log)" ;;
-    auditd) log_info "  aplica con: systemctl enable --now auditd && augenrules --load; comprueba con auditctl -l; consulta con ausearch -i -k fedsec-docker" ;;
+    auditd)
+      log_info "  aplica con: systemctl enable --now auditd && augenrules --load; comprueba con auditctl -l; consulta con ausearch -i -k fedsec-docker"
+      if ((changed)) && grep -qsF "$LOGGING_UNTASK_NOTE" "$LOGGING_AUDIT_FEDORA_RULES"; then
+        log_info "  el \"-a task,never\" de Fedora queda comentado en $LOGGING_AUDIT_FEDORA_RULES: despues de augenrules --load, reinicia. Los procesos que ya estaban en marcha (NetworkManager, firewalld, tu sesion) siguen sin auditar hasta entonces. Coste: cada llamada al sistema pasa por el filtro de auditd (por eso Fedora lo trae apagado)"
+      fi
+      ;;
     cron) log_info "  cada semana: informe en /var/log/fedsec.log; si hay FAIL o avisos nuevos, aviso en el journal (logger -t fedsec) y correo a root si hay MTA. Pruebalo ya con: systemctl start fedsec-audit.service (o /etc/cron.weekly/fedsec con cronie)" ;;
     dns) log_info "  el drop-in ya esta instalado: systemctl restart systemd-resolved. Comprueba con resolvectl status que cada enlace tiene DNSSEC y DoT. /etc/resolv.conf debe seguir siendo el enlace a ../run/systemd/resolve/stub-resolv.conf (nameserver 127.0.0.53)" ;;
     postfix) postfix_apply ;;
@@ -349,12 +384,23 @@ install_apply() {
     ssh-client) log_info "  cliente ssh validado; aplica a las conexiones nuevas (tu ~/.ssh/config sigue mandando)" ;;
     docker) log_info "  aplica con: systemctl restart docker (para los contenedores). Los ya creados conservan su -p: recrealos (docker compose up -d --force-recreate). Recuerda que un -p publicado se salta firewalld" ;;
     modprobe) log_info "  los bloqueos aplican a cargas futuras; lsmod para ver lo ya cargado" ;;
+    journald) log_info "  aplica con: systemctl restart systemd-journald (o al reiniciar). Si ya ocupa mas del tope, se recorta al rotar: journalctl --rotate. Cuanto ocupa: journalctl --disk-usage" ;;
+    coredump) log_info "  aplica a los fallos siguientes, sin reiniciar nada: quedan en el journal con su traza (coredumpctl list), sin el volcado. Para depurar con cores: fedsec restore coredump mientras lo necesites" ;;
     podman) log_info "  aplica a los contenedores que se creen a partir de ahora (los que ya existen conservan su tope: recrealos). Solo cuenta para los logs en fichero (k8s-file); los del journal, lo de serie en Fedora, los acota journald (SystemMaxUse)" ;;
     podman-prune)
       log_info "  instalado, pero fedsec no lo activa. Para activarlo:"
       podman_prune_enable_hint | sed 's/^/    /' | while IFS= read -r line; do log_info "$line"; done
       log_info "  cada semana borra las imagenes sin etiqueta y las que no usa ningun contenedor con mas de 30 dias; no toca contenedores (tampoco los toolbox parados) ni volumenes. Pruebalo: systemctl start $PODMAN_PRUNE.service; journalctl -u $PODMAN_PRUNE"
       ;;
+  esac
+}
+
+# usage: install_preview COMPONENT -> en la simulacion, lo que --apply cambiaria
+# fuera de los ficheros (en vivo)
+install_preview() {
+  is_live_system || return 0
+  case "$1" in
+    firewall) firewall_preview ;;
   esac
 }
 
@@ -496,7 +542,10 @@ install_components() {
     while read -r src dest mode flag; do
       install_entry "$configs" "$apply" "$component" "$src" "$dest" "$mode" "$flag"
     done < <(install_targets "$component")
-    ((apply)) || continue
+    if ! ((apply)); then
+      install_preview "$component"
+      continue
+    fi
     if ! install_verify "$component"; then
       if ((INSTALL_CHANGED)); then
         log_error "$component: la validacion final falla; se deshacen sus cambios"

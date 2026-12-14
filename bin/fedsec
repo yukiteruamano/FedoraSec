@@ -99,7 +99,8 @@ Comandos:
                               y aplica (sysctl en caliente). No instala lo de un
                               programa que no esta (Docker, Firefox, GnuTLS...).
                               --force: instala ssh aunque nadie tenga claves
-                              autorizadas (te puedes quedar sin acceso por SSH).
+                              autorizadas, y firewall aunque estes dentro de una
+                              sesion SSH (te puedes quedar sin acceso por SSH).
                               --crypto-policy: la politica que aplica el
                               componente crypto (sin ella, crypto solo explica).
                               Ej.: --crypto-policy DEFAULT:NO-SHA1 crypto quita
@@ -118,6 +119,16 @@ Comandos:
                               de imagenes que no usa ningun contenedor (de root y
                               de cada usuario; no toca contenedores ni volumenes);
                               hay que activarla con systemctl, fedsec dice como.
+                              journald acota el journal (1G en disco) y coredump
+                              deja de guardar volcados de memoria (el fallo y su
+                              traza siguen en el journal).
+                              firewall (solo si se nombra) crea la zona fedsec
+                              (sale todo; entra solo lo que responde a lo que
+                              sale, DROP; sin reenvio), la hace la de por
+                              defecto y pone lo en trusted. Con --apply recarga
+                              firewalld y pasa a la zona por defecto los perfiles
+                              de NetworkManager que fijaban otra (con nmcli,
+                              dando la orden que lo deshace).
   list-backups                Lista las copias y que cambiaria deshacer cada una.
   rollback [--dry-run] <id>   Deshace una copia concreta (un install, restore o rollback).
                               Comprueba antes que la copia esta integra y guarda el
@@ -147,8 +158,9 @@ habian cambiado se deshace solo: se aplica todo o nada.
 
 Los ficheros originales del sistema no se sustituyen: se escriben drop-ins
 nuevos (sshd_config.d, sysctl.d, resolved.conf.d...) y, donde no hay drop-in
-(nfs.conf, avahi-daemon.conf, main.cf), se anaden lineas dejando comentado lo
-anterior. El cortafuegos es firewalld: fedsec lo audita, no lo cambia.
+(nfs.conf, avahi-daemon.conf, main.cf, firewalld.conf), se anaden lineas
+dejando comentado lo anterior. El cortafuegos es firewalld: fedsec lo audita y
+solo lo cambia con "install firewall".
 
 Como root, ejecutalo desde una carpeta que solo root pueda modificar
 (./install.sh lo instala en /opt/fedsec).

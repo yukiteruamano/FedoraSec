@@ -36,15 +36,40 @@ logging_syslog_keeps_authpriv() {
     END { exit !found }' "$1"
 }
 
+# Drop-ins de "fedsec install journald" y "fedsec install coredump"
+# shellcheck disable=SC2034  # lo lee install_targets (lib/install.sh)
+readonly LOGGING_JOURNALD_DROPIN=/etc/systemd/journald.conf.d/50-fedsec.conf
+# shellcheck disable=SC2034  # lo lee install_targets (lib/install.sh)
+readonly LOGGING_COREDUMP_DROPIN=/etc/systemd/coredump.conf.d/50-fedsec.conf
+
+# usage: logging_journald_installed -> 0 si esta systemd-journald
+logging_journald_installed() {
+  svc_exists systemd-journald.service || [[ -x "$(sysroot_path /usr/lib/systemd/systemd-journald)" ]]
+}
+
+# usage: logging_coredump_installed -> 0 si esta systemd-coredump
+logging_coredump_installed() {
+  svc_exists systemd-coredump.socket || [[ -x "$(sysroot_path /usr/lib/systemd/systemd-coredump)" ]]
+}
+
+# usage: logging_dropins NOMBRE -> journald.conf (o coredump.conf...) y sus
+# drop-ins en orden de lectura: el principal y despues los NOMBRE.d/*.conf de
+# /usr/lib/systemd y /etc/systemd por nombre de fichero (uno de /etc tapa al
+# de /usr/lib con el mismo nombre). El ultimo que fija una clave gana.
+logging_dropins() {
+  local main
+  main=$(sysroot_path "/etc/systemd/$1")
+  if [[ -r "$main" ]]; then printf '%s\n' "$main"; fi
+  {
+    compgen -G "$(sysroot_path "/usr/lib/systemd/$1.d")/*.conf" || true
+    compgen -G "$(sysroot_path "/etc/systemd/$1.d")/*.conf" || true
+  } | awk -F/ '{ name = $NF; path[name] = $0; if (!(name in seen)) { seen[name] = 1; order[++n] = name } }
+      END { for (i = 1; i <= n; i++) print order[i] "\t" path[order[i]] }' | sort | cut -f2-
+}
+
 # usage: logging_journald_confs -> ficheros de journald en orden de lectura
-# (journald.conf y luego journald.conf.d/*.conf por orden alfabetico)
 logging_journald_confs() {
-  local dir
-  dir=$(sysroot_path /etc/systemd)
-  if [[ -r "$dir/journald.conf" ]]; then
-    printf '%s\n' "$dir/journald.conf"
-  fi
-  { compgen -G "$dir/journald.conf.d/*.conf" || true; } | sort
+  logging_dropins journald.conf
 }
 
 # usage: logging_journald_get CLAVE -> valor efectivo en journald: el ultimo
@@ -84,8 +109,12 @@ logging_audit_journald() {
   if [[ -n "$maxuse" ]]; then
     report_pass "journald acotado a $maxuse (SystemMaxUse)"
   else
-    report_info "journald sin SystemMaxUse: vale el tope de serie de systemd (10% del sistema de ficheros, maximo 4G). Fijalo en /etc/systemd/journald.conf.d/ si quieres otro"
+    report_info "journald sin SystemMaxUse: vale el tope de serie de systemd (10% del sistema de ficheros, maximo 4G, en /var, que comparte con contenedores y despliegues). fedsec install --apply journald lo deja en 1G"
   fi
+  if [[ "$(logging_journald_get Compress)" == no ]]; then
+    report_info "journald guarda sin comprimir (Compress=no): ocupa varias veces mas. Quita esa linea (lo de serie es yes)"
+  fi
+  logging_journald_usage
   # reenviar a syslog sin rsyslog no rompe nada: escribe en un socket vacio
   forward=$(logging_journald_get ForwardToSyslog)
   [[ "$forward" == yes ]] || return 0
@@ -94,6 +123,16 @@ logging_audit_journald() {
   else
     report_info "ForwardToSyslog=yes sin rsyslog instalado: journald escribe en un socket que nadie lee (sobra, pero no rompe nada)"
   fi
+}
+
+# usage: logging_journald_usage -> cuanto ocupa ahora el journal (en vivo y
+# como root: sin root solo se ven los ficheros propios)
+logging_journald_usage() {
+  local usage
+  is_live_system && is_root && command -v journalctl >/dev/null 2>&1 || return 0
+  usage=$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]?B?' | tail -n1) || usage=''
+  [[ -n "$usage" ]] || return 0
+  report_info "el journal ocupa ahora $usage en disco (journalctl --disk-usage)"
 }
 
 # usage: logging_audit_syslog -> rsyslog es OPCIONAL en Fedora: journald ya
@@ -160,12 +199,7 @@ logging_coredump_get() {
     [[ -r "$file" ]] || continue
     grep -qE "^[[:space:]]*$1[[:space:]]*=" "$file" || continue
     value=$(shell_conf_get "$file" "$1")
-  done < <(
-    printf '%s\n' "$(sysroot_path /etc/systemd/coredump.conf)"
-    { compgen -G "$(sysroot_path /usr/lib/systemd/coredump.conf.d)/*.conf" || true
-      compgen -G "$(sysroot_path /etc/systemd/coredump.conf.d)/*.conf" || true; } |
-      awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-
-  )
+  done < <(logging_dropins coredump.conf)
   printf '%s\n' "$value"
 }
 
@@ -178,7 +212,7 @@ logging_audit_coredump() {
   if [[ "${storage,,}" == none ]]; then
     report_pass "systemd-coredump no guarda volcados de memoria (Storage=none): solo deja la traza en el journal"
   else
-    report_info "systemd-coredump guarda los volcados en /var/lib/systemd/coredump (Storage=${storage:-external}, solo root los lee): la memoria de un proceso que falle, con sus secretos, queda en disco unos dias. Si no depuras: Storage=none en /etc/systemd/coredump.conf.d/"
+    report_info "systemd-coredump guarda los volcados en /var/lib/systemd/coredump (Storage=${storage:-external}; root y el dueno del proceso los leen): la memoria de un proceso que falle, con sus secretos, queda en disco unos dias. Si no depuras con cores: fedsec install --apply coredump (Storage=none; el fallo y su traza siguen en el journal)"
   fi
 }
 
@@ -286,6 +320,19 @@ logging_audit_cron_mail() {
 
 # Reglas de auditd que instala "fedsec install auditd"
 readonly LOGGING_AUDIT_RULES=/etc/audit/rules.d/50-fedsec.rules
+# Fedora (no RHEL) crea este fichero en cada instalacion nueva con el
+# 10-no-audit.rules del paquete audit: "-D" y "-a task,never" (FESCo,
+# rhbz#1117953; asi sigue en audit 4.2 y Fedora 45, tambien en las atomicas).
+# Esa regla deja sin contexto de auditoria a todo proceso que nace despues de
+# cargarla: no anota ninguna regla de llamadas al sistema y tampoco las
+# vigilancias (-w), que el kernel evalua al salir de cada llamada. Solo quedan
+# los eventos fijos: inicios de sesion, elevaciones de privilegio, SELinux,
+# NETFILTER_CFG. "fedsec install auditd" comenta la linea en este fichero
+# shellcheck disable=SC2034  # lo lee install_targets (lib/install.sh)
+readonly LOGGING_AUDIT_FEDORA_RULES=/etc/audit/rules.d/audit.rules
+# "-a task,never", "-a never,task" o con -A (al principio de la lista)
+readonly LOGGING_TASK_NEVER_RE='^[[:space:]]*-[aA][[:space:]]+(task,never|never,task)([[:space:]]|$)'
+readonly LOGGING_UNTASK_NOTE='sin auditoria de llamadas al sistema ninguna regla de fedsec anota nada (fedsec install auditd)'
 
 # usage: logging_auditd_installed -> 0 si esta auditd (paquete audit de Fedora)
 logging_auditd_installed() {
@@ -326,18 +373,44 @@ logging_audit_rules() {
   done <"$configs/audit-rules"
 }
 
-# usage: logging_audit_task_never -> el audit.rules de Fedora traia hasta
-# audit 3 "-a task,never", que deja a todos los procesos sin contexto de
-# auditoria: las reglas de llamadas al sistema (-S, -F path=) no anotan nada.
-# Una instalacion actualizada desde entonces puede conservarlo en rules.d/.
-logging_audit_task_never() {
+# usage: logging_audit_untask DESTINO CONFIGS -> generador de lib/install.sh:
+# DESTINO con cada "-a task,never" comentado (lo anterior queda a la vista).
+# Sin esa linea el fichero no cambia
+logging_audit_untask() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $LOGGING_TASK_NEVER_RE ]]; then
+      printf '# [fedsec] %s, antes:\n#%s\n' "$LOGGING_UNTASK_NOTE" "$line"
+    else
+      printf '%s\n' "$line"
+    fi
+  done <"$1"
+}
+
+# usage: logging_task_never_files -> los ficheros de /etc/audit/rules.d (los
+# que lee augenrules: *.rules) con un "-a task,never" sin comentar
+logging_task_never_files() {
   local f
   for f in "$(sysroot_path /etc/audit/rules.d)"/*.rules; do
     [[ -r "$f" ]] || continue
-    if grep -qE '^[[:space:]]*-a[[:space:]]+(task,never|never,task)([[:space:]]|$)' "$f"; then
-      report_warn "$(basename "$f") en /etc/audit/rules.d tiene \"-a task,never\": las reglas de llamadas al sistema (modulos, root, podman, hora) no anotan nada; quita esa linea y augenrules --load"
-    fi
+    if grep -qE "$LOGGING_TASK_NEVER_RE" "$f"; then printf '%s\n' "${f##*/}"; fi
   done
+}
+
+# usage: logging_audit_task_never -> 0 (y FAIL) si algun fichero de rules.d
+# tiene "-a task,never": las reglas de fedsec estan pero no anotan nada
+logging_audit_task_never() {
+  local files fix
+  files=$(logging_task_never_files | tr '\n' ' ')
+  files=${files% }
+  [[ -n "$files" ]] || return 1
+  if [[ "$files" == "${LOGGING_AUDIT_FEDORA_RULES##*/}" ]]; then
+    fix="fedsec install --apply auditd la comenta"
+  else
+    fix="comenta esa linea en /etc/audit/rules.d/{${files// /,}}"
+  fi
+  report_fail "las reglas de fedsec para auditd no anotan nada: $files en /etc/audit/rules.d tiene \"-a task,never\" (lo de serie en Fedora), que deja sin auditoria a todo proceso nuevo, vigilancias de ficheros (-w) incluidas. Solo quedan inicios de sesion, sudo, SELinux y NETFILTER_CFG. $fix; despues augenrules --load y reinicia: lo que ya estaba en marcha (NetworkManager, firewalld, tu sesion) sigue sin auditar hasta entonces"
+  return 0
 }
 
 # usage: logging_audit_auditd -> auditd en marcha con las reglas de fedsec:
@@ -345,7 +418,7 @@ logging_audit_task_never() {
 # Las reglas viven en /etc/audit/rules.d y se cargan con augenrules, que es
 # quien reescribe /etc/audit/audit.rules a partir de ellas.
 logging_audit_auditd() {
-  local rules loaded
+  local rules loaded listed
   if ! logging_auditd_installed; then
     report_info "sin auditd: no queda rastro de quien usa el socket de Docker (root), cambia cuentas o carga modulos (paquete audit de Fedora; despues fedsec install --apply auditd)"
     return 0
@@ -360,8 +433,9 @@ logging_audit_auditd() {
     report_warn "auditd sin las reglas de fedsec (Docker, podman, firewall, sudo, cuentas, ssh, modulos): fedsec install --apply auditd"
     return 0
   fi
-  report_pass "reglas de fedsec para auditd instaladas ($LOGGING_AUDIT_RULES)"
-  logging_audit_task_never
+  if ! logging_audit_task_never; then
+    report_pass "reglas de fedsec para auditd instaladas ($LOGGING_AUDIT_RULES)"
+  fi
   if [[ -r "$(sysroot_path /etc/audit/audit.rules)" ]] && ! grep -q 'fedsec-' "$(sysroot_path /etc/audit/audit.rules)"; then
     report_warn "/etc/audit/audit.rules no incluye las reglas de rules.d/: augenrules --load"
   fi
@@ -376,8 +450,13 @@ logging_audit_auditd() {
     fi
   fi
   command -v auditctl >/dev/null 2>&1 || return 0
-  loaded=$(auditctl -l 2>/dev/null | grep -c 'fedsec-' || true)
-  if ((loaded)); then
+  listed=$(auditctl -l 2>/dev/null || true)
+  loaded=$(grep -c 'fedsec-' <<<"$listed" || true)
+  if grep -qE '^-a (never,task|task,never)' <<<"$listed"; then
+    # Con la linea aun en rules.d ya ha salido el FAIL
+    [[ -n "$(logging_task_never_files)" ]] ||
+      report_warn "el kernel sigue con \"-a never,task\" (cargado antes de quitarlo de rules.d): augenrules --load y reinicia"
+  elif ((loaded)); then
     report_pass "$loaded reglas de fedsec cargadas en el kernel (auditctl -l)"
   else
     report_warn "las reglas de fedsec no estan cargadas en el kernel: augenrules --load"

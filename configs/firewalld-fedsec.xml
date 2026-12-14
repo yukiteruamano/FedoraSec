@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  /etc/firewalld/zones/fedsec.xml - instalado por "fedsec install firewall",
+  que la deja como zona por defecto (DefaultZone=fedsec en firewalld.conf).
+  Puesto de trabajo, no router:
+    - sale todo; entra solo lo que responde a algo que salio (estado
+      established/related: firewalld lo acepta antes de mirar la zona)
+    - lo demas que llega se descarta sin responder (target DROP)
+    - sin <forward/> ni <masquerade/>: no reenvia entre interfaces
+  Excepciones, las minimas para que la red funcione:
+    - dhcpv6-client: la respuesta del servidor DHCPv6 llega desde otra
+      direccion que la consulta (que va a multidifusion) y el estado no la
+      reconoce
+    - ICMPv6 de descubrimiento de vecinos, anuncios del router, consultas
+      MLD y "paquete demasiado grande". El kernel no les asigna estado
+      ("untracked") y firewalld no acepta ICMP en una zona DROP (la zona
+      "drop" de serie deja IPv6 sin funcionar). Con icmp-block-inversion,
+      los icmp-block de abajo son los tipos que SI pasan.
+  No responde al ping. Para abrir algo (KDE Connect, mDNS...), la auditoria
+  de fedsec (seccion firewall) da la orden exacta: firewall-cmd con la
+  opcion add-service en esta zona, en permanente, y una recarga. (Un
+  comentario XML no admite dos guiones seguidos: por eso no va aqui.)
+  Si se cambia con firewall-cmd, firewalld reescribe este fichero sin este
+  comentario y fedsec ya no lo sustituye: solo muestra la diferencia.
+-->
+<zone target="DROP">
+  <short>fedsec</short>
+  <description>Puesto de trabajo: sale todo, entra solo lo que responde a lo que salio. Lo demas se descarta. Sin reenvio entre interfaces.</description>
+  <service name="dhcpv6-client"/>
+  <icmp-block-inversion/>
+  <icmp-block name="neighbour-solicitation"/>
+  <icmp-block name="neighbour-advertisement"/>
+  <icmp-block name="router-advertisement"/>
+  <icmp-block name="mld-listener-query"/>
+  <icmp-block name="packet-too-big"/>
+</zone>

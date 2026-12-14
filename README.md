@@ -54,7 +54,7 @@ lib/nfs.sh                 cliente NFSv3: puertos fijos de statd/lockd en /etc/n
 lib/avahi.sh               Avahi limitado a tu red (allow-interfaces, check-response-ttl) y su auditoría
 lib/needrestart.sh         reinicios pendientes: despliegue de ostree, kernel nuevo, bibliotecas sustituidas
 lib/fedora/dnf.sh          dnf5 (firmas, repos, actualizaciones, avisos) y rpm-ostree/bootc en la atómica
-lib/fedora/firewall.sh     firewalld: zonas (FedoraWorkstation de serie), lo que se ve por ellas y el bypass de Docker
+lib/fedora/firewall.sh     firewalld: zona de cada interfaz, ICMPv6, forward, lo en trusted, bypass de Docker y la zona fedsec (install firewall)
 lib/fedora/selinux.sh      modo, booleanos, denegaciones AVC y deriva de etiquetas
 lib/fedora/resolved.sh     systemd-resolved: DNSSEC, DoT, stub y el aviso de DNS rebinding
 lib/fedora/cryptopolicy.sh política TLS efectiva (crypto-policies), variables laxantes y qué hace cada subpolítica (NO-SHA1...)
@@ -87,7 +87,7 @@ docs/PRUEBA-DE-CAMPO.md    qué hacer en un equipo real, en qué orden
 | `docker-daemon.json`       | `/etc/docker/daemon.json` (no pisa uno existente) | `docker`  |
 | `podman-fedsec.conf`       | `/etc/containers/containers.conf.d/50-fedsec.conf`: `log_size_max` de 10 MiB para los logs en fichero (`k8s-file`); los del journal, lo de serie, ya los acota journald | `podman` |
 | `fedsec-podman-prune.service` y `.timer` | `/etc/systemd/system/` (imágenes de root) y `/etc/systemd/user/` (las de cada usuario): cada semana `podman image prune` de las colgantes y de las que no usa ningún contenedor con más de 30 días. Nunca `system prune`: no toca contenedores (los toolbox parados se quedan) ni volúmenes. Se activa con `systemctl` (fedsec da la orden) | `podman-prune` (solo si se nombra) |
-| `audit-rules`              | `/etc/audit/rules.d/50-fedsec.rules` (0640), sin las rutas que no existen. Claves para `ausearch -i -k`: `fedsec-docker`, `fedsec-podman` (`/etc/containers`, podman como root), `fedsec-firewall` (firewalld, nftables, `firewall-cmd`), `fedsec-red` (NetworkManager, resolved, hosts, WireGuard, Avahi), `fedsec-paquetes` (repos, claves, ostree, Flatpak), `fedsec-sesion` (Plasma Login, SDDM, GDM), `fedsec-servicios` (TuneD, CUPS), `fedsec-registro` (journald, auditd), `fedsec-tiempo`, `fedsec-privilegios` (sudo, polkit), `fedsec-cuentas`, `fedsec-ssh`, `fedsec-cripto`, `fedsec-selinux`, `fedsec-arranque`, `fedsec-cron`, `fedsec-modulos`, `fedsec-root` (también run0), `fedsec-propio`. Los cambios del cortafuegos en caliente: `ausearch -i -m NETFILTER_CFG` | `auditd` |
+| `audit-rules`              | `/etc/audit/rules.d/50-fedsec.rules` (0640), sin las rutas que no existen. Claves para `ausearch -i -k`: `fedsec-docker`, `fedsec-podman` (`/etc/containers`, podman como root), `fedsec-firewall` (firewalld, nftables, `firewall-cmd`), `fedsec-red` (NetworkManager, resolved, hosts, WireGuard, Avahi), `fedsec-paquetes` (repos, claves, ostree, Flatpak), `fedsec-sesion` (Plasma Login, SDDM, GDM), `fedsec-servicios` (TuneD, CUPS), `fedsec-registro` (journald, auditd), `fedsec-tiempo`, `fedsec-privilegios` (sudo, polkit), `fedsec-cuentas`, `fedsec-ssh`, `fedsec-cripto`, `fedsec-selinux`, `fedsec-arranque`, `fedsec-cron`, `fedsec-modulos`, `fedsec-root` (también run0), `fedsec-propio`. Los cambios del cortafuegos en caliente: `ausearch -i -m NETFILTER_CFG`. Pone la cola del kernel en 8192 eventos (`-b`) y comenta el `-a task,never` que Fedora deja en `/etc/audit/rules.d/audit.rules`: con él no se anota ninguna regla, tampoco las vigilancias `-w`. Después de `augenrules --load` hay que reiniciar | `auditd` |
 | `fedsec-audit.service`     | `/etc/systemd/system/fedsec-audit.service`       | `cron`    |
 | `fedsec-audit.timer`       | `/etc/systemd/system/fedsec-audit.timer`         | `cron`    |
 | `fedsec-cron`              | `/etc/cron.weekly/fedsec` (0755), alternativa con cronie | `cron` |
@@ -97,10 +97,13 @@ docs/PRUEBA-DE-CAMPO.md    qué hacer en un equipo real, en qué orden
 | `brave-policies.json`      | Solo Brave (`/etc/brave/policies/managed/fedsec-brave.json`, también el de Flatpak): sin Tor ni VPN de Brave, sin P3A, sin Web Discovery, sin Leo ni IA local, sin Web3 y sin News/Talk | `chromium` |
 | `postfix-local.cf`         | `/etc/postfix/main.cf`: **solo** cambia esos parámetros (lo anterior queda comentado) | `postfix` (solo si se nombra) |
 | `nm-privacy.conf`          | `/etc/NetworkManager/conf.d/50-fedsec-privacy.conf`: MAC Wi-Fi distinta en cada red, IPv6 sin la MAC y con direcciones temporales | `networkmanager` (solo si se nombra) |
+| `journald-fedsec.conf`     | `/etc/systemd/journald.conf.d/50-fedsec.conf`: registro persistente y comprimido, 1G como mucho en disco (ficheros de 128M), 64M en `/run` y un año de retención | `journald` |
+| `coredump-fedsec.conf`     | `/etc/systemd/coredump.conf.d/50-fedsec.conf`: `Storage=none`, systemd-coredump registra el fallo en el journal pero no guarda el volcado (memoria del proceso: contraseñas, claves de sesión) | `coredump` |
+| `firewalld-fedsec.xml`     | `/etc/firewalld/zones/fedsec.xml` (no pisa una que ya hayas cambiado): zona en `DROP`, solo `dhcpv6-client` y el ICMPv6 sin el que IPv6 no funciona (vecinos, anuncios del router, MLD, *packet too big*), sin forward ni masquerade. Además: `lo` en `trusted` (`/etc/firewalld/zones/trusted.xml`), `DefaultZone=fedsec` y, sin Docker, `StrictForwardPorts=yes` en `firewalld.conf`. Con `--apply` y firewalld en marcha: recarga, pasa los perfiles de NetworkManager con zona propia a la de por defecto e imprime la orden que lo deshace. Por SSH no se aplica sin `--force` si la zona no deja entrar a `ssh` | `firewall` (solo si se nombra) |
 
 `install` sin componentes instala todos menos `dns`, `networkmanager`, `postfix`,
-`nfs`, `avahi`, `podman-prune`, `cmdline` y `crypto`, que solo se aplican si
-los nombras.
+`nfs`, `avahi`, `firewall`, `podman-prune`, `cmdline` y `crypto`, que solo se
+aplican si los nombras.
 `cmdline` y `crypto` no escriben ficheros, así que ni la copia de seguridad ni
 `restore` los deshacen: `cmdline` imprime la orden que lo revierte y `crypto`
 solo cambia la política que nombres

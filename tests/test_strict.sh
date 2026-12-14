@@ -39,7 +39,7 @@ test_strict_firewall_zona_vacia() {
   printf '<?xml version="1.0" encoding="utf-8"?>\n<zone target="%%%%REJECT%%%%">\n  <short>Block</short>\n</zone>\n' \
     >"$root/usr/lib/firewalld/zones/block.xml"
   out=$(FEDSEC_SYSROOT=$root strict firewall_zone_record block)
-  assert_eq "strict: zona sin servicios ni interfaces no aborta" $'block|%%REJECT%%|||\nrc=0' "$out"
+  assert_eq "strict: zona sin servicios ni interfaces no aborta" $'block|%%REJECT%%||||no||no|no\nrc=0' "$out"
 }
 
 # Reglas .pkla de polkit sin AllowAny=yes

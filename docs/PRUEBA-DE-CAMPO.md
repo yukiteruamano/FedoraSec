@@ -143,8 +143,28 @@ Aprobado si firewalld está `running`, la zona por defecto no es `trusted` y
 En Workstation, KDE, Silverblue y Kinoite **lo de serie es un FAIL**: la zona
 por defecto es `FedoraWorkstation`, que deja pasar todos los puertos TCP y UDP
 del 1025 al 65535. fedsec lista debajo lo que ya escucha en la red en ese rango
-(LLMNR, KDE Connect, un servidor de desarrollo...). El arreglo es tuyo, fedsec
-no toca el cortafuegos:
+(LLMNR, KDE Connect, un servidor de desarrollo...). fedsec solo cambia el
+cortafuegos si lo nombras: el componente `firewall` crea la zona `fedsec`
+(entrada en DROP, salida libre, sin forward, con el ICMPv6 que IPv6 necesita),
+la pone por defecto, mete `lo` en `trusted` y vacía la zona propia de los
+perfiles de NetworkManager. Hazlo desde la consola, no por SSH:
+
+```bash
+# como root
+/opt/fedsec/bin/fedsec diff firewall              # ficheros y perfiles de NM que cambiaría
+/opt/fedsec/bin/fedsec install --apply firewall
+firewall-cmd --get-active-zones                   # enp1s0/wlp2s0/wg0 en fedsec, lo en trusted
+ping -6 -c1 fedoraproject.org                     # IPv6 sigue funcionando
+/opt/fedsec/bin/fedsec audit --only firewall      # lo que haya quedado cerrado y uses
+```
+
+Queda cerrado lo que entraba: mDNS, KDE Connect, tu `sshd` y el ping al
+equipo. Abre solo lo que uses, por ejemplo
+`firewall-cmd --permanent --zone=fedsec --add-service=kdeconnect` y
+`firewall-cmd --reload`. Para volver atrás: `fedsec restore firewall`,
+`firewall-cmd --reload` y las órdenes `nmcli` que imprimió `install`.
+
+O a mano, con la zona `public` de serie (abre `ssh` y `mdns`):
 
 ```bash
 sudo firewall-cmd --set-default-zone=public       # ssh, mdns y dhcpv6-client

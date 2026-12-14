@@ -14,6 +14,12 @@
 ## de audit.rules, asi que no borra las de otros ficheros de rules.d/.
 -D
 
+## Cola del kernel para los eventos que auditd aun no ha leido. Sin -b se
+## queda en 64 (el audit.rules de Fedora no lo pone): con una rafaga se pierden
+## eventos y los procesos esperan hasta 60 s a que haya hueco. 8192 es lo de
+## RHEL (10-base-config.rules). augenrules sube el -b al principio.
+-b 8192
+
 ## Docker: quien habla con el daemon es root en el equipo
 -w /run/docker.sock -k fedsec-docker
 -w /etc/docker -p wa -k fedsec-docker

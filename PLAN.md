@@ -51,6 +51,10 @@ trae Fedora y sí lo pone fedsec:
    (nadie con claves autorizadas ⇒ no se instala, para no dejarte fuera).
 7. **Auditoría semanal** con comparación contra la anterior: dice qué avisos y
    qué puertos son **nuevos**, que es lo único que se lee de un informe largo.
+8. **Cortafuegos de puesto** (`firewall`, opcional): la zona de serie abre
+   todos los puertos altos; la de fedsec descarta la entrada, deja salir todo,
+   no reenvía, mantiene IPv6 y pone `lo` en `trusted`.
+9. **journald acotado y sin volcados en disco** (`journald`, `coredump`).
 
 Lo que fedsec **no** hace y no hay que esperar de él: no compila kernels, no
 gestiona repositorios, no instala paquetes, no toca particiones y no sustituye
@@ -62,18 +66,83 @@ se conservan y lo que se edita queda comentado).
 **Cortafuegos: firewalld, no ufw.** ufw existe en los repos de Fedora pero pelea
 con firewalld por las cadenas y los sysctl, y `ufw-docker` no está empaquetado.
 El agujero que ufw-docker tapaba —Docker inserta sus reglas en nftables y cada
-`-p` publicado se salta la zona— **no tiene equivalente limpio en firewalld**:
-se audita y se avisa, no se parchea. La solución de verdad es podman
-raíz-menos, que sí respeta las zonas (netavark).
+`-p` publicado se salta la zona— lo cierra desde firewalld 2.3
+`StrictForwardPorts=yes`: rechaza lo que otro redirige (DNAT) y solo deja
+pasar los `--add-forward-port` de firewalld, también desde el propio equipo.
+Por eso `install firewall` solo lo pone sin Docker (con él, cada `-p` dejaría
+de funcionar) y solo si el `firewalld.conf` lo documenta (2.3 o posterior).
+Podman raíz-menos y toolbox no redirigen en el kernel (pasta/rootlessport) y
+no les afecta; podman como root con `-p`, sí.
 
 **La zona de serie del escritorio es un FAIL.** En Workstation, KDE,
 Silverblue y Kinoite el `%posttrans` de firewalld enlaza `firewalld.conf` a
 `firewalld-workstation.conf` según el `VARIANT_ID`, y su zona por defecto,
 `FedoraWorkstation`, abre `1025-65535` en TCP y UDP: solo filtra los puertos
-bajos. fedsec no lo cambia (cambiar la zona es una decisión del usuario):
-dice que es la de serie, lista lo que ya escucha en la red en ese rango y da
-la orden para pasar a `public`. `samba-client` no es un servidor: sirve si hay un
-cliente SMB (`libsmbclient`, que en KDE trae kio-extras).
+bajos. La auditoría lo dice, lista lo que ya escucha en la red en ese rango y
+propone el componente `firewall` (opcional: cambiar la zona es una decisión
+del usuario). `samba-client` no es un servidor: sirve si hay un cliente SMB
+(`libsmbclient`, que en KDE trae kio-extras).
+
+**El cortafuegos de un puesto: entrada en DROP, salida libre, sin forward, lo
+en trusted.** Es lo que pone `install firewall`, comprobado en el código de
+firewalld y NetworkManager:
+- *Con estado.* `filter_INPUT` acepta `ct state established,related` antes de
+  mirar ninguna zona: las respuestas a lo que sale entran siempre, y la salida
+  no la filtra ninguna zona. Con `target="DROP"` lo demás se descarta sin
+  responder.
+- *IPv6 sigue funcionando.* Con DROP firewalld no acepta ningún ICMP (no hay
+  aceptación genérica: `_icmp_block_inversion` sale antes), y el
+  descubrimiento de vecinos no pasa por conntrack. La zona `drop` de serie deja
+  el equipo sin vecinos IPv6 ni ruta por defecto. La zona `fedsec` usa
+  `icmp-block-inversion` y deja pasar solo vecinos, anuncios del router
+  (NetworkManager los procesa en espacio de usuario: el sysctl
+  `accept_ra=0` no le afecta), consultas MLD y *packet too big* (sin él, la
+  PMTU de IPv6 se rompe). No responde a ping.
+- *Sin forward.* La zona no lleva `<forward/>` ni `<masquerade/>`, y el sysctl
+  ya no reenvía. Las zonas de las redes de contenedores y libvirt (`docker`,
+  `libvirt`, `netavark_zone`, `nm-shared`) son de sus programas: la auditoría
+  las nombra y no las toca.
+- *lo en trusted.* firewalld acepta `iifname lo` antes de las zonas, así que
+  ponerla en `trusted` no abre nada nuevo: deja escrito en la configuración lo
+  que ya pasa, y la auditoría deja de verla en la zona por defecto.
+- *Cada interfaz en la zona buena.* Una zona fijada en el perfil de
+  NetworkManager (`connection.zone`) manda sobre la de por defecto, y NM la
+  vuelve a poner en cada conexión. Con `--apply` se vacía en los perfiles que la
+  tengan (lo de NM no es un fichero de `/etc` que la copia de seguridad cubra:
+  fedsec imprime la orden `nmcli` que lo deshace) y se recarga firewalld, que
+  mueve las interfaces de la zona por defecto a la nueva.
+- *Lo que queda cerrado y hay que abrir a mano* si se usa: mDNS (`avahi`),
+  KDE Connect, `ssh`. La auditoría da cada `firewall-cmd --permanent
+  --zone=fedsec --add-service=...` y `install` no pisa la zona si ya la has
+  cambiado.
+
+**auditd: se quita el `-a task,never` de Fedora.** Comprobado en el
+`audit.spec` de Fedora 45 (audit 4.2.2): en cada instalación nueva, también en
+las atómicas, el `%post` de `audit-rules` crea `/etc/audit/rules.d/audit.rules`
+con `10-no-audit.rules` («FESCo asked for audit to be off by default»,
+rhbz#1117953): `-D` y `-a task,never`. La lista `task` se mira al crear cada
+proceso; con esa regla el kernel no le da contexto de auditoría, y sin contexto
+no se evalúa ninguna regla de salida: ni las de llamadas al sistema ni las
+vigilancias `-w`, que son reglas de salida por dentro. Solo quedan los eventos
+fijos (inicios de sesión, `USER_CMD`, AVC de SELinux, `NETFILTER_CFG`). Por eso
+el componente `auditd` comenta esa línea, con copia de seguridad y `restore`:
+instalar las reglas sin hacerlo no deja rastro de nada. No se puede anular
+desde un fichero propio: `-A task,always` pondría *todos* los procesos en modo
+«anotar cada llamada». El coste es el que FESCo quiso evitar: cada llamada al
+sistema pasa por el filtro de salida. Con ~170 reglas en un escritorio no se
+nota; en cargas de muchas llamadas por segundo (compilar, bases de datos)
+algo sí. Al quitarla, los procesos que ya estaban en marcha siguen sin
+contexto: hay que reiniciar. Y como `10-no-audit.rules` no pone `-b`, la cola
+del kernel se quedaría en 64 eventos: las reglas de fedsec la suben a 8192
+(lo de RHEL).
+
+**journald acotado y sin volcados de memoria.** Fedora deja journald en
+`Storage=auto` con el 10 % del sistema de ficheros como tope (hasta 4G) y
+`systemd-coredump` guardando cada volcado en `/var/lib/systemd/coredump`. El
+componente `journald` lo deja persistente, comprimido, en 1G y un año; el
+componente `coredump` pone `Storage=none`: el fallo sigue en el journal
+(`coredumpctl list`), pero la memoria del proceso, que puede llevar
+contraseñas y claves de sesión, no se escribe en disco.
 
 **Daemons de serie: solo se avisa lo que se ve desde la red.** Fedora deja
 habilitados avahi-daemon, cups, ModemManager, bluetooth, smartd, tuned,
@@ -167,10 +236,11 @@ bug.
 Por riesgo creciente. Cada paso es reversible con `fedsec restore <componente>`.
 
 0. `fedsec audit` (solo lectura) y `fedsec diff`.
-1. **Barato y sin riesgo de bloqueo**: `sysctl`, `modprobe`.
+1. **Barato y sin riesgo de bloqueo**: `sysctl`, `modprobe`, `journald`, `coredump`.
 2. **Acceso**: `ssh`, `ssh-client`, `sudoers` — con otra sesión de root abierta.
 3. **Arranque**: `cmdline` (requiere reinicio).
-4. **Red**: `dns` (puede dejarte sin nombres: aquí está el compromiso de DNSSEC).
+4. **Red**: `dns` (puede dejarte sin nombres: aquí está el compromiso de DNSSEC)
+   y `firewall`, desde la consola: `fedsec diff firewall` primero.
 5. **Contenedores**: `docker`, y decidir podman vs Docker.
 6. **Escritorio**: `mozilla`, `chromium`, `browsers`.
 7. **Detección**: `auditd` y el timer semanal.
@@ -183,6 +253,11 @@ Por riesgo creciente. Cada paso es reversible con `fedsec restore <componente>`.
 |---|---|---|
 | Quedarte sin SSH | `install --apply ssh` sin claves autorizadas | el guardián no instala sin claves; `--force` para saltarlo |
 | Quedarte sin DNS | `dns` con un DNS que no firma | `DNSSEC=allow-downgrade`; `fedsec restore dns` |
+| Quedarte fuera por SSH | `install --apply firewall` desde una sesión SSH | no se aplica si la zona no abre `ssh` (lo detecta por el entorno o por un `sshd` entre los procesos padre); `--force` para saltarlo |
+| Dejan de verse mDNS, KDE Connect o tu `sshd` | `firewall` | la auditoría da el `firewall-cmd` de cada uno; `fedsec restore firewall && firewall-cmd --reload` |
+| `-p` de podman como root deja de entrar | `firewall` con `StrictForwardPorts=yes` | publicar con `firewall-cmd --add-forward-port` o usar podman raíz-menos; con Docker no se pone |
+| Algo más lento con muchas llamadas al sistema | `auditd` (quita el `-a task,never` de Fedora) | `fedsec restore auditd`, `augenrules --load` y reiniciar lo vuelve a apagar |
+| El equipo no responde a ping | `firewall` | a propósito (DROP); `firewall-cmd --permanent --zone=fedsec --add-icmp-block=echo-request` lo abre (con la inversión, bloquear es permitir) |
 | Etiqueta SELinux equivocada | cualquier `install` | `relabel` tras cada escritura; el informe avisa de la deriva |
 | Puertos de Docker abiertos | Docker con `-p` | lo reporta como riesgo alto; podman no lo tiene |
 | `/etc/sysctl.conf` pisa claves | si tienes uno propio | se lee el último: el informe nombra las claves pisadas |

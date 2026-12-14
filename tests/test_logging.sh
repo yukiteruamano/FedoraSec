@@ -229,7 +229,9 @@ test_logging_audit_rules_podman_firewall_services() {
   assert_eq "audit-rules: nada bajo /run salvo el socket de Docker" "-w /run/docker.sock -k fedsec-docker" \
     "$(grep -E '^-[wa].*[ =]/run/' "$PROJECT/configs/audit-rules")"
   assert_eq "audit-rules: toda regla que anota termina en una clave fedsec-" 0 \
-    "$(grep -E '^-' "$PROJECT/configs/audit-rules" | grep -cvE '^-D$|^-a never,exit|-k fedsec-[a-z]+$' || true)"
+    "$(grep -E '^-' "$PROJECT/configs/audit-rules" | grep -cvE '^-D$|^-b [0-9]+$|^-a never,exit|-k fedsec-[a-z]+$' || true)"
+  assert_eq "audit-rules: ninguna regla en la lista task (anularia el resto)" 0 \
+    "$(grep -cE "$LOGGING_TASK_NEVER_RE|^-[aA][[:space:]]+[a-z]+,task|^-[aA][[:space:]]+task," "$PROJECT/configs/audit-rules" || true)"
   assert_eq "audit-rules: ninguna regla duplicada" "" "$(grep -E '^-' "$PROJECT/configs/audit-rules" | sort | uniq -d)"
 }
 
@@ -241,12 +243,63 @@ test_logging_audit_task_never() {
   printf -- '-D\n-b 8192\n' >"$root/etc/audit/rules.d/audit.rules"
   out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
   assert_eq "auditd: sin task,never => nada que avisar" 0 "$(grep -c 'task,never' <<<"$out" || true)"
+  assert_contains "auditd: sin task,never las reglas cuentan" "[PASS] reglas de fedsec para auditd instaladas" "$out"
   printf -- '-D\n-a task,never\n' >"$root/etc/audit/rules.d/audit.rules"
   out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
-  assert_contains "auditd: -a task,never => WARN" '[WARN] audit.rules en /etc/audit/rules.d tiene "-a task,never"' "$out"
-  printf -- '## -a never,task comentado\n' >"$root/etc/audit/rules.d/audit.rules"
+  assert_contains "auditd: -a task,never => FAIL" '[FAIL] las reglas de fedsec para auditd no anotan nada: audit.rules en /etc/audit/rules.d tiene "-a task,never"' "$out"
+  assert_contains "auditd: tambien las vigilancias de ficheros" "vigilancias de ficheros (-w) incluidas" "$out"
+  assert_contains "auditd: el de Fedora lo arregla fedsec" "fedsec install --apply auditd la comenta" "$out"
+  assert_contains "auditd: hay que reiniciar" "augenrules --load y reinicia" "$out"
+  assert_eq "auditd: con task,never las reglas no se dan por buenas" 0 "$(grep -c '\[PASS\] reglas de fedsec' <<<"$out" || true)"
+  printf -- '-A never,task\n' >"$root/etc/audit/rules.d/audit.rules"
   out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
-  assert_eq "auditd: comentado no cuenta" 0 "$(grep -c 'task,never' <<<"$out" || true)"
+  assert_contains "auditd: -A never,task tambien" "[FAIL] las reglas de fedsec para auditd no anotan nada" "$out"
+  printf -- '## -a never,task comentado\n' >"$root/etc/audit/rules.d/audit.rules"
+  printf -- '-a task,never -F uid=0\n' >"$root/etc/audit/rules.d/10-propio.rules"
+  printf -- '-a task,never\n' >"$root/etc/audit/rules.d/10-sin-cargar.txt"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_contains "auditd: en otro fichero, se dice cual" "comenta esa linea en /etc/audit/rules.d/{10-propio.rules}" "$out"
+  assert_eq "auditd: comentado o fuera de *.rules no cuenta" "10-propio.rules" "$(FEDSEC_SYSROOT="$root" logging_task_never_files)"
+}
+
+# Fedora 45 (audit 4.2.2) crea rules.d/audit.rules con su 10-no-audit.rules:
+# "fedsec install auditd" comenta el task,never, y restore lo devuelve
+test_logging_install_auditd_untask() {
+  local root="$WORK/lg-untask" out fedora
+  rm -rf "$root"
+  mkdir -p "$root/usr/sbin" "$root/etc/audit/rules.d"
+  install -m 0755 /dev/null "$root/usr/sbin/auditd"
+  printf '%s\n' '## This set of rules is to negate the performance effects of the audit system' \
+    '## by preventing syscall auditing to work.' '' '## First rule - delete all' '-D' '' \
+    '## This suppresses syscall auditing for all tasks.' '-a task,never' >"$root/etc/audit/rules.d/audit.rules"
+  chmod 0640 "$root/etc/audit/rules.d/audit.rules"
+  fedora=$(cat "$root/etc/audit/rules.d/audit.rules")
+
+  out=$("$FEDSEC" --root "$root" diff auditd 2>&1)
+  assert_contains "install auditd: diff ensena la linea comentada" "+#-a task,never" "$out"
+  "$FEDSEC" --root "$root" install --apply auditd >/dev/null 2>&1
+  out=$(cat "$root/etc/audit/rules.d/audit.rules")
+  assert_contains "install auditd: task,never comentado" $'antes:\n#-a task,never' "$out"
+  assert_eq "install auditd: ninguna linea activa de task,never" "" "$(FEDSEC_SYSROOT="$root" logging_task_never_files)"
+  assert_eq "install auditd: el resto de audit.rules igual" "$(grep -v 'task,never' <<<"$fedora")" \
+    "$(grep -v -e 'task,never' -e '^# \[fedsec\]' <<<"$out")"
+  assert_eq "install auditd: conserva el modo de audit.rules" 640 "$(stat -c %a "$root/etc/audit/rules.d/audit.rules")"
+  assert_contains "install auditd: cola de 8192 eventos" $'\n-b 8192\n' "$(cat "$root/etc/audit/rules.d/50-fedsec.rules")"
+  out=$(FEDSEC_SYSROOT="$root" logging_audit_auditd)
+  assert_contains "install auditd: las reglas ya cuentan" "[PASS] reglas de fedsec para auditd instaladas" "$out"
+  assert_eq "install auditd: sin FAIL" 0 "$(grep -c '\[FAIL\]' <<<"$out" || true)"
+
+  out=$("$FEDSEC" --root "$root" install --apply auditd 2>&1)
+  assert_contains "install auditd: otra vez no cambia nada" "Nada que cambiar" "$out"
+
+  "$FEDSEC" --root "$root" restore auditd >/dev/null 2>&1
+  assert_eq "restore auditd: audit.rules de Fedora como estaba" "$fedora" "$(cat "$root/etc/audit/rules.d/audit.rules")"
+  assert_eq "restore auditd: sin las reglas de fedsec" 0 "$([[ -e $root/etc/audit/rules.d/50-fedsec.rules ]] && echo 1 || echo 0)"
+
+  # Sin audit.rules (RHEL, o borrado): no se crea
+  rm -f "$root/etc/audit/rules.d/audit.rules"
+  "$FEDSEC" --root "$root" install --apply auditd >/dev/null 2>&1
+  assert_eq "install auditd: sin audit.rules no se crea" 0 "$([[ -e $root/etc/audit/rules.d/audit.rules ]] && echo 1 || echo 0)"
 }
 
 test_logging_systemd_units_are_valid() {
@@ -282,4 +335,55 @@ test_logging_systemd_coredump_storage() {
   printf '[Coredump]\nStorage=none\n' >"$root/etc/systemd/coredump.conf.d/50-local.conf"
   out=$(FEDSEC_SYSROOT=$root FEDSEC_PROC_SYS="$root/proc/sys" FEDSEC_PROC="$root/proc" FEDSEC_RUNTIME_GIVEN=1 logging_audit_cores)
   assert_contains "coredump: Storage=none => PASS" "[PASS] systemd-coredump no guarda volcados" "$out"
+}
+
+# Los drop-ins de /usr/lib/systemd cuentan, por nombre de fichero, y uno de
+# /etc con el mismo nombre tapa al de /usr/lib
+test_logging_dropins_order() {
+  local root="$WORK/lg-dropins"
+  rm -rf "$root"
+  mkdir -p "$root/etc/systemd/journald.conf.d" "$root/usr/lib/systemd/journald.conf.d"
+  printf '[Journal]\nSystemMaxUse=4G\n' >"$root/etc/systemd/journald.conf"
+  printf '[Journal]\nSystemMaxUse=1G\n' >"$root/etc/systemd/journald.conf.d/50-fedsec.conf"
+  assert_eq "journald: el drop-in de /etc pisa a journald.conf" 1G "$(FEDSEC_SYSROOT=$root logging_journald_get SystemMaxUse)"
+  printf '[Journal]\nSystemMaxUse=8G\n' >"$root/usr/lib/systemd/journald.conf.d/60-vendor.conf"
+  assert_eq "journald: un drop-in de /usr/lib posterior por nombre gana" 8G "$(FEDSEC_SYSROOT=$root logging_journald_get SystemMaxUse)"
+  printf '[Journal]\n' >"$root/etc/systemd/journald.conf.d/60-vendor.conf"
+  assert_eq "journald: uno de /etc con el mismo nombre tapa al de /usr/lib" 1G "$(FEDSEC_SYSROOT=$root logging_journald_get SystemMaxUse)"
+}
+
+# "fedsec install journald coredump": drop-ins propios, auditados y reversibles
+test_logging_install_journald_coredump() {
+  local root="$WORK/lg-install" out
+  rm -rf "$root"
+  mkdir -p "$root/usr/lib/systemd/system" "$root/var/log/journal"
+  : >"$root/usr/lib/systemd/system/systemd-journald.service"
+  : >"$root/usr/lib/systemd/system/systemd-coredump.socket"
+  out=$("$FEDSEC" --root "$root" install --apply journald coredump 2>&1)
+  assert_eq "install journald: el drop-in es el de configs/" "$(cat "$PROJECT/configs/journald-fedsec.conf")" \
+    "$(cat "$root/etc/systemd/journald.conf.d/50-fedsec.conf")"
+  assert_eq "install coredump: el drop-in es el de configs/" "$(cat "$PROJECT/configs/coredump-fedsec.conf")" \
+    "$(cat "$root/etc/systemd/coredump.conf.d/50-fedsec.conf")"
+  out=$(FEDSEC_SYSROOT=$root logging_audit_journald)
+  assert_contains "install journald: Storage=persistent" "[PASS] journald guarda los registros en disco (Storage=persistent)" "$out"
+  assert_contains "install journald: acotado" "[PASS] journald acotado a 1G (SystemMaxUse)" "$out"
+  assert_contains "install coredump: Storage=none" "[PASS] systemd-coredump no guarda volcados" "$(FEDSEC_SYSROOT=$root logging_audit_coredump)"
+  "$FEDSEC" --root "$root" restore journald coredump >/dev/null 2>&1
+  assert_eq "restore journald coredump: sin los drop-ins" 0 \
+    "$([[ -e $root/etc/systemd/journald.conf.d/50-fedsec.conf || -e $root/etc/systemd/coredump.conf.d/50-fedsec.conf ]] && echo 1 || echo 0)"
+  # sin systemd-coredump no hay nada que configurar
+  rm -rf "$root"
+  mkdir -p "$root/etc"
+  out=$("$FEDSEC" --root "$root" install --apply coredump 2>&1)
+  assert_contains "install coredump: sin systemd-coredump no se escribe" "systemd-coredump no esta instalado" "$out"
+}
+
+# Los valores de los drop-ins de configs/ los entiende systemd: unidades de
+# tiempo y tamano validas (journald ignora en silencio una linea mal escrita)
+test_logging_dropins_values_are_valid() {
+  local bad
+  bad=$(grep -hE '^[A-Za-z]+=' "$PROJECT/configs/journald-fedsec.conf" "$PROJECT/configs/coredump-fedsec.conf" |
+    grep -vxE 'Storage=(persistent|none)|Compress=yes|(System|Runtime)Max(Use|FileSize)=[0-9]+[KMG]|MaxRetentionSec=[0-9]+(year|month|week|day)' || true)
+  assert_eq "journald/coredump: solo claves y valores conocidos" "" "$bad"
+  assert_contains "journald: el tope que dice la documentacion" "SystemMaxUse=1G" "$(cat "$PROJECT/configs/journald-fedsec.conf")"
 }
