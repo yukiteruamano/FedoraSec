@@ -235,6 +235,50 @@ sysctl_files_after() {
   if [[ -f "$conf" ]]; then printf '%s\n' "$conf"; fi
 }
 
+# Endurecimiento extra que propone silverblue-privacy-hardening (KSPP) y
+# fedsec no fija de serie: "clave|valor|modo|que hace". El usuario decide con
+# fedsec install --apply sysctl-privacy o acepta el aviso.
+readonly SYSCTL_PRIVACY_ENTRIES=(
+  "kernel.io_uring_disabled|2|min|desactiva io_uring para todos (superficie de ataque del kernel)"
+  "kernel.yama.ptrace_scope|2|min|solo root puede attachar a otro proceso (gdb/strace con sudo)"
+  "kernel.kexec_load_disabled|1|min|impide cargar otro kernel en caliente"
+  "net.core.bpf_jit_harden|2|min|endurece el JIT de eBPF"
+  "kernel.warn_limit|100|limit|panic tras 100 WARN en un arranque"
+  "kernel.oops_limit|100|limit|panic tras 100 Oops en un arranque"
+  "vm.mmap_rnd_bits|32|min|mas bits aleatorios en mmap (64 bits)"
+  "vm.mmap_rnd_compat_bits|16|min|mas bits aleatorios en mmap (32 bits)"
+  "kernel.sysrq|0|mask|teclas magicas de SysRq (el origen las apaga todas)"
+)
+
+# usage: sysctl_audit_privacy -> avisos del endurecimiento extra del origen
+sysctl_audit_privacy() {
+  local entry key want mode desc path have ok pending=0 applied=0
+  for entry in "${SYSCTL_PRIVACY_ENTRIES[@]}"; do
+    IFS='|' read -r key want mode desc <<<"$entry"
+    path=$(sysctl_key_path "$key")
+    [[ -e "$path" && -r "$path" ]] || continue
+    have=$(sysctl_read_value "$path")
+    [[ "$have" =~ ^[0-9]+$ ]] || continue
+    ok=0
+    case "$mode" in
+      min) if ((have >= want)); then ok=1; fi ;;
+      limit) if ((have > 0 && have <= want)); then ok=1; fi ;;
+      mask) if (((have & ~want) == 0)); then ok=1; fi ;;
+    esac
+    if ((ok)); then
+      applied=$((applied + 1))
+    elif [[ "$key" == kernel.sysrq ]]; then
+      report_info "kernel.sysrq = $have (el origen lo pone a 0; fedsec deja 176 para conservar las teclas de recuperacion; si quieres 0: fedsec install --apply sysctl-privacy)"
+    else
+      pending=$((pending + 1))
+      report_warn "$key = $have (fedsec recomienda $want: $desc). Ponlo con fedsec install --apply sysctl-privacy o aceptalo con fedsec accept"
+    fi
+  done
+  if ((pending == 0 && applied > 0)); then
+    report_pass "endurecimiento extra de sysctl del origen al dia ($applied claves)"
+  fi
+}
+
 # usage: sysctl_audit FILE
 sysctl_audit() {
   local other
@@ -242,6 +286,7 @@ sysctl_audit() {
   if has_runtime; then
     sysctl_audit_file "$1"
     sysctl_audit_ifaces "$1"
+    sysctl_audit_privacy
   else
     report_skip "se omite con --root: /proc/sys es el del kernel del anfitrion (solo se revisan ficheros)"
   fi

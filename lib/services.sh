@@ -39,6 +39,16 @@ readonly SERVICES_RISKY=(
   "rsyncd.service|rsync|servidor rsync (unidad del paquete rsync-daemon)"
   "slapd.service|slapd|servidor LDAP"
   "wsdd.service|wsdd|anuncia el equipo a redes Windows (WS-Discovery); con LLMNR otro equipo de la red puede suplantar nombres"
+  "passim.service|passim|cache LAN de firmware de fwupd: publica y sirve metadatos por la red local sin necesidad"
+)
+
+# Agentes de invitado que solo sirven dentro de una VM: "paquete|binario que lo
+# delata". En una maquina fisica solo anaden daemons y setuid de root.
+readonly SERVICES_GUEST_TOOLS=(
+  "open-vm-tools|/usr/bin/vmtoolsd"
+  "open-vm-tools-desktop|/usr/bin/vmware-user-suid-wrapper"
+  "virtualbox-guest-additions|/usr/bin/VBoxClient"
+  "spice-vdagent|/usr/bin/spice-vdagent"
 )
 
 # Daemons que arranca otro programa y no su unidad, reconocidos por un texto de
@@ -554,6 +564,47 @@ services_audit_hardware() {
   done
 }
 
+# usage: services_is_vm -> 0 si esta maquina es una VM. Con arbol /sys falso
+# (tests, --root) decide solo con su DMI; en vivo cae a systemd-detect-virt.
+services_is_vm() {
+  local dir value file
+  dir=$FEDSEC_SYS/class/dmi/id
+  if [[ -d "$dir" ]]; then
+    for file in "$dir/product_name" "$dir/sys_vendor"; do
+      [[ -r "$file" ]] || continue
+      value=$(cat -- "$file" 2>/dev/null || true)
+      case "$value" in
+        *VMware* | *VirtualBox* | *QEMU* | *KVM* | *Xen* | *Hyper-V* | *Microsoft* | *Bochs* | *Parallels* | *OpenStack*) return 0 ;;
+      esac
+    done
+    return 1
+  fi
+  if is_live_system && command -v systemd-detect-virt >/dev/null 2>&1; then
+    value=$(systemd-detect-virt 2>/dev/null || true)
+    [[ -n "$value" && "$value" != none ]] && return 0
+  fi
+  return 1
+}
+
+# usage: services_audit_guesttools -> agentes de invitado instalados fuera de
+# una VM. Solo avisa: fedsec no quita paquetes; da la orden de retirada.
+services_audit_guesttools() {
+  local entry pkg file
+  local -a found=()
+  if services_is_vm; then
+    report_info "esta maquina es una VM: los agentes de invitado (guest tools) son utiles y no se avisa"
+    return 0
+  fi
+  for entry in "${SERVICES_GUEST_TOOLS[@]}"; do
+    pkg=${entry%%|*}
+    file=${entry#*|}
+    [[ -e "$(sysroot_path "$file")" ]] || continue
+    found+=("$pkg")
+  done
+  ((${#found[@]})) || return 0
+  report_warn "agentes de invitado instalados en una maquina fisica: ${found[*]} (anaden setuid y daemons de root que no sirven aqui). Para quitarlos: $(pkg_remove_hint "${found[*]}")"
+}
+
 services_audit() {
   local listeners=''
   section "Servicios y puertos a la escucha"
@@ -561,6 +612,7 @@ services_audit() {
   services_audit_units "$listeners"
   services_audit_cups "$listeners"
   services_audit_hardware
+  services_audit_guesttools
   if has_runtime; then
     services_audit_ports "$listeners"
     restart_audit

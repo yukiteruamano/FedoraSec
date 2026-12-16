@@ -35,7 +35,11 @@
       "Value": true,
       "Category": "strict",
       "BaselineExceptions": true,
-      "ConvenienceExceptions": true
+      "ConvenienceExceptions": true,
+      "Cryptomining": true,
+      "Fingerprinting": true,
+      "EmailTracking": true,
+      "SuspectedFingerprinting": true
     },
     "AIControls": {
       "Default": {
@@ -251,6 +255,10 @@
       "pdfjs.enableAltTextModelDownload": {
         "Value": false,
         "Status": "locked"
+      },
+      "media.peerconnection.ice.no_host": {
+        "Value": true,
+        "Status": "locked"
       }
     },
     "DisabledCiphers": {
@@ -268,10 +276,51 @@
     },
     "ExtensionSettings": {
       "*": {
+        "installation_mode": "allowed",
         "install_sources": [
           "https://addons.mozilla.org/*"
         ]
       }
+    },
+    "DisableFeedbackCommands": true,
+    "DisableRemoteImprovements": true,
+    "DontCheckDefaultBrowser": true,
+    "SkipTermsOfUse": true,
+    "VisualSearchEnabled": false,
+    "IPProtectionAvailable": false,
+    "PostQuantumKeyAgreementEnabled": true,
+    "PasswordManagerEnabled": false,
+    "OfferToSaveLogins": false,
+    "AutofillAddressEnabled": false,
+    "AutofillCreditCardEnabled": false,
+    "Permissions": {
+      "Camera": {
+        "BlockNewRequests": true,
+        "Locked": true
+      },
+      "Microphone": {
+        "BlockNewRequests": true,
+        "Locked": true
+      },
+      "Location": {
+        "BlockNewRequests": true,
+        "Locked": true
+      },
+      "Notifications": {
+        "BlockNewRequests": true,
+        "Locked": true
+      },
+      "VirtualReality": {
+        "BlockNewRequests": true,
+        "Locked": true
+      }
+    },
+    "GenerativeAI": {
+      "Enabled": false,
+      "Chatbot": false,
+      "LinkPreviews": false,
+      "TabGroups": false,
+      "Locked": true
     }
   }
 }

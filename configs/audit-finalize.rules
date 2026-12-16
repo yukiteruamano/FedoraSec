@@ -1,0 +1,6 @@
+## /etc/audit/rules.d/99-finalize.rules - instalado por
+## "fedsec install audit-immutable". Bloquea las reglas de auditoria hasta
+## reiniciar (-e 2): ni root puede cambiarlas en caliente (auditctl -e 0 falla)
+## hasta el proximo arranque. Para cambiar una regla: fedsec restore
+## audit-immutable, augenrules --load y reinicia.
+-e 2

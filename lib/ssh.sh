@@ -325,6 +325,42 @@ ssh_audit_crypto() {
   fi
 }
 
+# Unidades que enmascara el componente ssh-off (las mismas que el origen:
+# servidor y sockets que crea systemd-ssh-generator; sin karg systemd.ssh_auto)
+readonly SSH_OFF_UNITS=(sshd.service sshd.socket sshd-unix-local.socket sshd-vsock.socket)
+
+# usage: ssh_unit_masked UNIT -> 0 si /etc/systemd/system/UNIT es un enlace a /dev/null
+ssh_unit_masked() {
+  local path
+  path=$(sysroot_path "/etc/systemd/system/$1")
+  [[ -L "$path" && "$(readlink -- "$path")" == /dev/null ]]
+}
+
+# usage: ssh_audit_masks -> estado de las unidades que enmascara ssh-off
+ssh_audit_masks() {
+  local unit masked=()
+  for unit in "${SSH_OFF_UNITS[@]}"; do
+    if ssh_unit_masked "$unit"; then masked+=("$unit"); fi
+  done
+  if ((${#masked[@]})); then
+    report_pass "servidor SSH enmascarado: ${masked[*]} (componente ssh-off)"
+  else
+    report_info "si quieres que sshd no pueda arrancar ni a mano: fedsec install --apply ssh-off (enmascara ${SSH_OFF_UNITS[*]})"
+  fi
+}
+
+# usage: ssh_off_apply CHANGED(0|1) -> tras enmascarar las unidades, recarga
+# systemd y para sshd si estaba en marcha (el enmascarado ya impide arrancarlo)
+ssh_off_apply() {
+  local changed=$1
+  is_live_system || return 0
+  ((changed)) || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl stop sshd.service sshd.socket >/dev/null 2>&1 || true
+  log_info "  sshd enmascarado: no arranca al reiniciar ni a mano. Para volver: fedsec restore ssh-off && systemctl daemon-reload"
+}
+
 # usage: ssh_audit REPO_DROPIN
 ssh_audit() {
   local repo=$1 conf dropin inuse
@@ -343,6 +379,7 @@ ssh_audit() {
   if ! ssh_server_in_use; then
     inuse=0
     report_info "sshd no arranca con el sistema ni esta en marcha: esta configuracion no se esta usando (lo que sigue importa si lo activas)"
+    ssh_audit_masks
   fi
   dropin=$(sysroot_path "$SSH_DROPIN")
   if [[ ! -e "$dropin" ]] && ((!inuse)); then

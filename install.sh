@@ -21,6 +21,8 @@ readonly REQUIRED_CONFIGS=(
   firefox-policies.json chromium-policies.json sudoers-hardening audit-rules
   fedsec-cron nm-privacy.conf postfix-local.cf podman-fedsec.conf
   fedsec-podman-prune.service fedsec-podman-prune.timer
+  limits-coredump.conf 91-privacy-sysctl.conf pwquality-fedsec.conf
+  cron-allow at-allow audit-finalize.rules
 )
 # FEDSEC_INSTALL_TEST=1 (solo para los tests): permite instalar sin root y
 # fuera de /opt. El resultado NO es de root y por tanto no es de confianza.

@@ -268,6 +268,23 @@ untrusted_path() {
   done
 }
 
+# usage: conf_value_get FILE KEY -> valor de la ultima linea activa
+# "KEY = valor" o "KEY=valor" (sin espacios sobrantes ni comentario); vacio si
+# no esta. Para faillock.conf, pwquality.conf, auditd.conf y similares.
+conf_value_get() {
+  [[ -r "$1" ]] || return 0
+  awk -v k="$2" '
+    { line = $0; sub(/^[[:space:]]+/, "", line) }
+    line == "" || line ~ /^#/ { next }
+    {
+      key = line; sub(/[[:space:]]*=.*/, "", key)
+      if (key != k) next
+      v = line; sub(/^[^=]*=/, "", v); sub(/[[:space:]]*#.*/, "", v)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); val = v
+    }
+    END { print val }' "$1"
+}
+
 # usage: shell_conf_get FILE KEY -> valor de "KEY=valor" (el ultimo, sin
 # comillas ni comentario); vacio si no esta
 shell_conf_get() {

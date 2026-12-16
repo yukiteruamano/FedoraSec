@@ -248,6 +248,18 @@ system_audit_accounts() {
     else
       report_info "PASS_MAX_DAYS ${value:-<sin definir>} (NIST 800-63B no exige caducidad; decide tu politica)"
     fi
+    value=$(system_login_defs_get PASS_MIN_DAYS)
+    if [[ "$value" =~ ^[0-9]+$ ]] && ((value >= 1)); then
+      report_pass "PASS_MIN_DAYS $value"
+    else
+      report_info "PASS_MIN_DAYS ${value:-<sin definir>} (el origen usa 1; con 0 se puede cambiar la contrasena el mismo dia)"
+    fi
+    value=$(system_login_defs_get PASS_WARN_AGE)
+    if [[ "$value" =~ ^[0-9]+$ ]] && ((value >= 14)); then
+      report_pass "PASS_WARN_AGE $value"
+    else
+      report_info "PASS_WARN_AGE ${value:-<sin definir>} (el origen avisa con 14 dias)"
+    fi
   fi
 
   local passwd
@@ -276,6 +288,28 @@ system_check_mode() {
   fi
 }
 
+# usage: system_audit_home_dotfiles -> ficheros ocultos del home legibles por
+# otros (el origen los deja en 0740 o mas estricto)
+system_audit_home_dotfiles() {
+  local passwd name uid home file
+  local -a bad=()
+  passwd=$(sysroot_path /etc/passwd)
+  [[ -r "$passwd" ]] || return 0
+  while IFS=: read -r name _ uid _ _ home _; do
+    [[ "$uid" =~ ^[0-9]+$ ]] || continue
+    ((uid >= 1000 && uid != 65534)) || continue
+    home=$(sysroot_path "$home")
+    [[ -d "$home" && ! -L "$home" ]] || continue
+    while IFS= read -r file; do
+      [[ -n "$file" ]] || continue
+      bad+=("${file#"$FEDSEC_SYSROOT"}")
+    done < <(find "$home" -maxdepth 1 -type f -name '.*' -perm /037 2>/dev/null | sort | head -20)
+  done <"$passwd"
+  if ((${#bad[@]})); then
+    report_warn "ficheros ocultos legibles por otros usuarios en los homes (el origen los deja en 0740): ${bad[*]}"
+  fi
+}
+
 system_audit_permissions() {
   section "Permisos de ficheros sensibles"
   system_check_mode /etc/shadow 640
@@ -290,6 +324,10 @@ system_audit_permissions() {
   # grub2-setpassword deja aqui el hash PBKDF2 de la contrasena del arranque
   system_check_mode /boot/grub2/user.cfg 600
   system_check_mode /etc/crontab 600
+  system_check_mode /etc/audit/auditd.conf 640
+  system_check_mode /boot/grub2/grub.cfg 600
+  system_check_mode /boot/grub2/grubenv 600
+  system_audit_home_dotfiles
   system_audit_boot_files
 }
 

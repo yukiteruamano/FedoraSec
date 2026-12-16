@@ -19,6 +19,9 @@
 ## eventos y los procesos esperan hasta 60 s a que haya hueco. 8192 es lo de
 ## RHEL (10-base-config.rules). augenrules sube el -b al principio.
 -b 8192
+## Seguir cargando las demas reglas si una falla (por ejemplo una ruta que
+## todavia no existe): sin esto auditctl pararia en la primera que falle.
+-c
 
 ## Docker: quien habla con el daemon es root en el equipo
 -w /run/docker.sock -k fedsec-docker
@@ -176,3 +179,14 @@
 ## Cambios de la hora del sistema
 -a always,exit -F arch=b64 -S settimeofday,clock_settime -k fedsec-tiempo
 -a always,exit -F arch=b32 -S settimeofday,clock_settime -k fedsec-tiempo
+
+## io_uring: superficie de ataque del kernel (no CIS, KSPP). Con
+## kernel.io_uring_disabled=2 (ver 91-privacy-sysctl.conf) cada intento falla;
+## la regla deja constancia de quien lo intento.
+-a always,exit -F arch=b64 -S io_uring_setup -k fedsec-io-uring
+-a always,exit -F arch=b32 -S io_uring_setup -k fedsec-io-uring
+
+## AF_ALG: API criptografica del kernel desde espacio de usuario (no CIS).
+## socket(AF_ALG, ...) = socket con a0=38.
+-a always,exit -F arch=b64 -S socket -F a0=38 -k fedsec-af-alg
+-a always,exit -F arch=b32 -S socket -F a0=38 -k fedsec-af-alg

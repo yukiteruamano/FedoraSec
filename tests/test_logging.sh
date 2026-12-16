@@ -229,7 +229,7 @@ test_logging_audit_rules_podman_firewall_services() {
   assert_eq "audit-rules: nada bajo /run salvo el socket de Docker" "-w /run/docker.sock -k fedsec-docker" \
     "$(grep -E '^-[wa].*[ =]/run/' "$PROJECT/configs/audit-rules")"
   assert_eq "audit-rules: toda regla que anota termina en una clave fedsec-" 0 \
-    "$(grep -E '^-' "$PROJECT/configs/audit-rules" | grep -cvE '^-D$|^-b [0-9]+$|^-a never,exit|-k fedsec-[a-z]+$' || true)"
+    "$(grep -E '^-' "$PROJECT/configs/audit-rules" | grep -cvE '^-D$|^-b [0-9]+$|^-c$|^-a never,exit|-k fedsec-[a-z-]+$' || true)"
   assert_eq "audit-rules: ninguna regla en la lista task (anularia el resto)" 0 \
     "$(grep -cE "$LOGGING_TASK_NEVER_RE|^-[aA][[:space:]]+[a-z]+,task|^-[aA][[:space:]]+task," "$PROJECT/configs/audit-rules" || true)"
   assert_eq "audit-rules: ninguna regla duplicada" "" "$(grep -E '^-' "$PROJECT/configs/audit-rules" | sort | uniq -d)"
@@ -383,7 +383,7 @@ test_logging_install_journald_coredump() {
 test_logging_dropins_values_are_valid() {
   local bad
   bad=$(grep -hE '^[A-Za-z]+=' "$PROJECT/configs/journald-fedsec.conf" "$PROJECT/configs/coredump-fedsec.conf" |
-    grep -vxE 'Storage=(persistent|none)|Compress=yes|(System|Runtime)Max(Use|FileSize)=[0-9]+[KMG]|MaxRetentionSec=[0-9]+(year|month|week|day)' || true)
+    grep -vxE 'Storage=(persistent|none)|Compress=yes|(System|Runtime)Max(Use|FileSize)=[0-9]+[KMG]|MaxRetentionSec=[0-9]+(year|month|week|day)|ProcessSizeMax=0' || true)
   assert_eq "journald/coredump: solo claves y valores conocidos" "" "$bad"
   assert_contains "journald: el tope que dice la documentacion" "SystemMaxUse=1G" "$(cat "$PROJECT/configs/journald-fedsec.conf")"
 }

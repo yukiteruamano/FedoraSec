@@ -202,7 +202,7 @@ test_fx_host_audit_rules_b32() {
   assert_contains "auditd: kernel sin CONFIG_COMPAT => sigue la b64" "arch=b64 -S execve" "$rules"
   printf 'CONFIG_COMPAT=y\n' >"$kconf"
   rules=$(FEDSEC_SYSROOT=$root FEDSEC_KCONFIG=$kconf logging_audit_rules x "$PROJECT/configs")
-  assert_eq "auditd: kernel con CONFIG_COMPAT => reglas b32" 3 "$(grep -c 'arch=b32' <<<"$rules" || true)"
+  assert_eq "auditd: kernel con CONFIG_COMPAT => reglas b32" 5 "$(grep -c 'arch=b32' <<<"$rules" || true)"
 }
 
 test_fx_host_sysctl_system_order() {

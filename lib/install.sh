@@ -22,7 +22,8 @@ readonly INSTALL_COMPONENTS=(sysctl mozilla chromium modprobe ssh ssh-client
 # hardware, iommu.strict o intel_iommu pueden impedir arrancar) y crypto la
 # politica del sistema (update-crypto-policies, con --crypto-policy).
 # podman-prune borra imagenes (las que no usa ningun contenedor): solo si se pide.
-readonly INSTALL_OPTIONAL=(dns networkmanager postfix nfs avahi firewall podman-prune cmdline crypto)
+readonly INSTALL_OPTIONAL=(dns networkmanager postfix nfs avahi firewall podman-prune cmdline crypto
+  sysctl-privacy pam-hardening pwage su-restrict cron-allow ssh-off audit-immutable)
 # Politica que aplica "install --apply --crypto-policy POLITICA crypto". Vacia:
 # crypto solo explica (nunca se cambia la politica sin nombrarla)
 INSTALL_CRYPTO_POLICY=
@@ -130,6 +131,26 @@ install_targets() {
         "$PODMAN_PRUNE.service" "$PODMAN_USER_UNITS/$PODMAN_PRUNE.service" 0644 \
         "$PODMAN_PRUNE.timer" "$PODMAN_USER_UNITS/$PODMAN_PRUNE.timer" 0644
       ;;
+    # --- portados de silverblue-privacy-hardening (todos opt-in) ---
+    sysctl-privacy) printf '%s %s %s\n' 91-privacy-sysctl.conf /etc/sysctl.d/91-privacy-sysctl.conf 0644 ;;
+    pam-hardening)
+      printf '%s %s %s\n' pwquality-fedsec.conf /etc/security/pwquality.conf.d/90-fedsec.conf 0644
+      printf '%s %s %s %s\n' @privesc_faillock_edit_main /etc/security/faillock.conf - existing \
+        @privesc_pwhistory_edit_main /etc/security/pwhistory.conf - existing
+      ;;
+    pwage) printf '%s %s %s %s\n' @privesc_login_defs_edit_main /etc/login.defs - existing ;;
+    su-restrict) printf '%s %s %s %s\n' @privesc_pam_su_edit_main /etc/pam.d/su - existing ;;
+    cron-allow)
+      printf '%s %s %s\n' cron-allow /etc/cron.allow 0600 \
+        at-allow /etc/at.allow 0600
+      ;;
+    ssh-off)
+      printf '%s %s %s %s\n' @mask /etc/systemd/system/sshd.service - mask \
+        @mask /etc/systemd/system/sshd.socket - mask \
+        @mask /etc/systemd/system/sshd-unix-local.socket - mask \
+        @mask /etc/systemd/system/sshd-vsock.socket - mask
+      ;;
+    audit-immutable) printf '%s %s %s\n' audit-finalize.rules /etc/audit/rules.d/99-finalize.rules 0640 ;;
     *) return 1 ;;
   esac
 }
@@ -184,6 +205,7 @@ install_target_missing() {
     firewall) firewall_installed || printf 'firewalld no esta instalado (dnf install firewalld)\n' ;;
     journald) logging_journald_installed || printf 'systemd-journald no esta (sin systemd)\n' ;;
     coredump) logging_coredump_installed || printf 'systemd-coredump no esta instalado: los volcados no se guardan con el\n' ;;
+    audit-immutable) logging_auditd_installed || printf 'auditd no esta instalado (dnf5 install audit)\n' ;;
   esac | grep .
 }
 
@@ -252,6 +274,12 @@ install_precheck() {
     postfix) postfix_precheck "$configs" ;;
     nfs) nfs_precheck "$configs" ;;
     firewall) firewall_precheck "$configs" ;;
+    pam-hardening)
+      grep -qE '^minlen[[:space:]]*=[[:space:]]*15$' "$configs/pwquality-fedsec.conf" ||
+        die "pwquality-fedsec.conf no fija minlen = 15: no se instala nada"
+      ;;
+    su-restrict) privesc_pam_su_precheck "$(sysroot_path /etc/pam.d/su)" ;;
+    pwage) privesc_login_defs_precheck "$(sysroot_path /etc/login.defs)" ;;
     docker)
       if is_live_system && command -v dockerd >/dev/null 2>&1; then
         dockerd --validate --config-file "$configs/docker-daemon.json" >/dev/null ||
@@ -347,6 +375,8 @@ install_apply() {
       sysctl_apply_live "$configs/90-local-sysctl.conf"
       return 0
       ;;
+    sysctl-privacy) sysctl_apply_live "$configs/91-privacy-sysctl.conf"; return 0 ;;
+    ssh-off) ssh_off_apply "$changed"; return 0 ;;
     cmdline) cmdline_apply; return 0 ;;
     # Tambien sin cambios en los ficheros: un perfil de red puede haber vuelto
     # a fijar su zona
@@ -380,6 +410,11 @@ install_apply() {
       ;;
     avahi) log_info "  aplica con systemctl restart avahi-daemon. Revisa allow-interfaces en $AVAHI_CONF: si cambias de tarjeta de red (o de nombre de interfaz), ponla ahi" ;;
     networkmanager) log_info "  aplica al reconectar cada red (nmcli connection up RED) o con systemctl restart NetworkManager. La MAC Wi-Fi cambia: rehaz las reservas DHCP o filtros por MAC del router" ;;
+    pam-hardening) log_info "  valores de PAM escritos; si el perfil de authselect no carga los modulos (fedsec audit --only privesc), ejecuta authselect enable-feature with-faillock y los de calidad/historial que liste 'authselect list-features'" ;;
+    pwage) log_info "  aplica a las cuentas nuevas. Para las existentes, una por una: chage -M 365 -m 1 -W 14 USUARIO" ;;
+    su-restrict) log_info "  su queda solo para el grupo wheel; comprueba 'su -' desde otra cuenta sin cerrar tu shell root" ;;
+    cron-allow) log_info "  /etc/cron.allow y /etc/at.allow solo dejan root; anade tu usuario en una linea si necesitas crontab o at" ;;
+    audit-immutable) log_info "  reglas de audit bloqueadas (-e 2) hasta reiniciar: para cambiarlas, fedsec restore audit-immutable, augenrules --load y reinicia" ;;
     ssh) log_info "  sshd validado; aplica con: systemctl reload sshd (con otra sesion abierta)" ;;
     ssh-client) log_info "  cliente ssh validado; aplica a las conexiones nuevas (tu ~/.ssh/config sigue mandando)" ;;
     docker) log_info "  aplica con: systemctl restart docker (para los contenedores). Los ya creados conservan su -p: recrealos (docker compose up -d --force-recreate). Recuerda que un -p publicado se salta firewalld" ;;
@@ -453,9 +488,37 @@ install_write() {
   mv -f -- "$tmp" "$dest"
 }
 
+# usage: install_entry_mask DEST APPLY -> enmascara una unidad de systemd creando
+# el enlace a /dev/null (solo si no habia nada en DEST; asi rollback la borra)
+install_entry_mask() {
+  local dest apply=$2
+  dest=$(sysroot_path "$1")
+  if [[ -L "$dest" && "$(readlink -- "$dest")" == /dev/null ]]; then
+    log_info "  = $dest (ya enmascarado)"
+    return 0
+  fi
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    log_info "  ? $dest ya existe y no es un mask de fedsec: no se toca"
+    return 0
+  fi
+  if ! ((apply)); then
+    log_info "  + $dest (enmascarado: enlace a /dev/null)"
+    return 0
+  fi
+  backup_save "$dest"
+  mkdir -p -- "$(dirname "$dest")" || { log_error "no se pudo crear $(dirname "$dest")"; return 0; }
+  ln -s /dev/null -- "$dest" || { log_error "no se pudo enmascarar $dest"; return 0; }
+  INSTALL_CHANGED=1
+  log_info "  -> $dest (enmascarado)"
+}
+
 # usage: install_entry CONFIGS APPLY COMPONENT SRC DEST MODE FLAG -> un destino
 install_entry() {
   local configs=$1 apply=$2 component=$3 src=$4 dest=$5 mode=$6 flag=$7 cand reason
+  if [[ "$flag" == mask ]]; then
+    install_entry_mask "$dest" "$apply"
+    return 0
+  fi
   if reason=$(install_target_missing "$component" "$dest"); then
     log_info "  . $dest: $reason, no se instala"
     return 0

@@ -23,7 +23,7 @@ _fedsec() {
     'help:muestra la ayuda'
   )
   # INSTALL_COMPONENTS e INSTALL_OPTIONAL (lib/install.sh); un test lo comprueba
-  components=(sysctl mozilla chromium modprobe ssh ssh-client sudoers docker podman journald coredump auditd cron dns networkmanager postfix nfs avahi firewall podman-prune cmdline crypto)
+  components=(sysctl mozilla chromium modprobe ssh ssh-client sudoers docker podman journald coredump auditd cron dns networkmanager postfix nfs avahi firewall podman-prune cmdline crypto sysctl-privacy pam-hardening pwage su-restrict cron-allow ssh-off audit-immutable)
   # AUDIT_KEYS (bin/fedsec); un test lo comprueba
   sections=(sysctl kconfig cmdline crypto browsers system ssh services time fstab privesc secrets boot logging mail packages firewall nfs avahi docker containers podman desktop networkmanager dns selinux deep)
 

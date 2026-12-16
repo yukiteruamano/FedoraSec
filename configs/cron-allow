@@ -1,0 +1,4 @@
+# /etc/cron.allow - instalado por "fedsec install cron-allow".
+# Solo los usuarios listados aqui pueden usar crontab. Anade tu usuario en una
+# linea si lo necesitas (root siempre puede).
+root

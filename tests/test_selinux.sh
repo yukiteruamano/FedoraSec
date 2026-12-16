@@ -138,3 +138,48 @@ test_selinux_booleanos() {
   assert_eq "selinux: un booleano que la politica no define se ignora" 0 \
     "$(selinux_bools_wrong 'deny_ptrace                  --> on' | grep -c . || true)"
 }
+
+# usage: se_labels_stub CUERPO -> selinux_audit_labels como root simulado con
+# un restorecon de mentira (por delante en PATH). Devuelve su salida y, en la
+# ultima linea, "rc=N" (strict, como en fedsec).
+se_labels_stub() {
+  local stubs="$WORK/se-labels-bin" out
+  rm -rf "$stubs"
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\n%s\n' "$1" >"$stubs/restorecon"
+  chmod +x "$stubs/restorecon"
+  out=$(
+    # shellcheck disable=SC2329  # las llama selinux_audit_labels en el subshell
+    is_root() { return 0; }
+    # shellcheck disable=SC2329
+    selinux_mode() { printf 'enforcing\n'; }
+    PATH="$stubs:$PATH" strict selinux_audit_labels
+  )
+  printf '%s\n' "$out"
+}
+
+# El caso real: /var/lib/fedsec no existe hasta la primera copia o --save, y
+# restorecon sale con 255 si le pasas una ruta que no esta. Con pipefail eso
+# abortaba la auditoria entera ("fallo inesperado" en selinux.sh:303).
+test_selinux_deriva_ignora_rutas_que_no_existen() {
+  local out
+  out=$(se_labels_stub 'for a in "$@"; do
+  case "$a" in -*) continue ;; esac
+  [ -e "$a" ] || { echo "lstat($a) failed: No such file or directory" >&2; exit 255; }
+done
+echo "Would relabel /etc/foo from a to b"')
+  assert_contains "selinux: la deriva se sigue listando" "/etc/foo" "$out"
+  assert_contains "selinux: cuenta 1 fichero con deriva" "[WARN] 1 ficheros" "$out"
+  assert_eq "selinux: rutas inexistentes no abortan" "rc=0" "$(tail -n1 <<<"$out")"
+}
+
+test_selinux_deriva_no_aborta_si_restorecon_falla() {
+  local out
+  out=$(se_labels_stub 'echo "lstat(/etc/foo) failed: Permission denied" >&2
+exit 255')
+  assert_eq "selinux: restorecon que falla no aborta la auditoria" "rc=0" "$(tail -n1 <<<"$out")"
+  assert_contains "selinux: restorecon que falla se dice con SKIP" \
+    "[SKIP] restorecon no pudo revisar" "$out"
+  assert_eq "selinux: sin fallo inesperado" 0 \
+    "$(grep -c 'inesperado' <<<"$out" || true)"
+}

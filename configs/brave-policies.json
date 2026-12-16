@@ -13,5 +13,18 @@
   "BraveTalkDisabled": true,
   "IPFSEnabled": false,
   "EmailAliasesEnabled": false,
-  "BraveWaybackMachineEnabled": false
+  "BraveWaybackMachineEnabled": false,
+  "BravePlaylistEnabled": false,
+  "BraveSpeedreaderEnabled": false,
+  "BraveDeAmpEnabled": true,
+  "BraveDebouncingEnabled": true,
+  "BraveTrackingQueryParametersFilteringEnabled": true,
+  "BraveGlobalPrivacyControlEnabled": true,
+  "BraveReduceLanguageEnabled": true,
+  "DefaultBraveAdblockSetting": 2,
+  "DefaultBraveFingerprintingV2Setting": 3,
+  "DefaultBraveReferrersSetting": 2,
+  "FeedbackSurveysEnabled": false,
+  "WebRtcEventLogCollectionAllowed": false,
+  "UserFeedbackAllowed": false
 }

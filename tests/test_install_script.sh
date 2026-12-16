@@ -113,7 +113,7 @@ test_completions() {
   assert_eq "bash: audit --only ofrece las secciones" "--deep --problems ${AUDIT_KEYS_TEST[*]}" "$(complete_for fedsec audit --only '')"
   assert_eq "bash: accept" "--list --remove" "$(complete_for fedsec accept '')"
   assert_eq "bash: install ofrece opciones y todos los componentes" "--apply --force --crypto-policy ${INSTALL_COMPONENTS[*]} ${INSTALL_OPTIONAL[*]}" "$(complete_for fedsec install '')"
-  assert_eq "bash: no repite lo ya escrito" "sysctl ssh-client" "$(complete_for fedsec install --apply ssh sudoers s)"
+  assert_eq "bash: no repite lo ya escrito" "sysctl ssh-client sysctl-privacy su-restrict ssh-off" "$(complete_for fedsec install --apply ssh sudoers s)"
   assert_eq "bash: restore" "--dry-run ${INSTALL_COMPONENTS[*]} ${INSTALL_OPTIONAL[*]}" "$(complete_for fedsec restore '')"
   assert_eq "bash: tras --root DIR, el comando (sin repetir --root)" "rollback restore" "$(complete_for fedsec --root "$root" r)"
   assert_eq "bash: rollback ofrece los ids de esa raiz" "--dry-run 20260101-101010" "$(complete_for fedsec --root "$root" rollback '')"

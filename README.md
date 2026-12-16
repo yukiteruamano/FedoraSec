@@ -87,23 +87,49 @@ docs/PRUEBA-DE-CAMPO.md    qué hacer en un equipo real, en qué orden
 | `docker-daemon.json`       | `/etc/docker/daemon.json` (no pisa uno existente) | `docker`  |
 | `podman-fedsec.conf`       | `/etc/containers/containers.conf.d/50-fedsec.conf`: `log_size_max` de 10 MiB para los logs en fichero (`k8s-file`); los del journal, lo de serie, ya los acota journald | `podman` |
 | `fedsec-podman-prune.service` y `.timer` | `/etc/systemd/system/` (imágenes de root) y `/etc/systemd/user/` (las de cada usuario): cada semana `podman image prune` de las colgantes y de las que no usa ningún contenedor con más de 30 días. Nunca `system prune`: no toca contenedores (los toolbox parados se quedan) ni volúmenes. Se activa con `systemctl` (fedsec da la orden) | `podman-prune` (solo si se nombra) |
-| `audit-rules`              | `/etc/audit/rules.d/50-fedsec.rules` (0640), sin las rutas que no existen. Claves para `ausearch -i -k`: `fedsec-docker`, `fedsec-podman` (`/etc/containers`, podman como root), `fedsec-firewall` (firewalld, nftables, `firewall-cmd`), `fedsec-red` (NetworkManager, resolved, hosts, WireGuard, Avahi), `fedsec-paquetes` (repos, claves, ostree, Flatpak), `fedsec-sesion` (Plasma Login, SDDM, GDM), `fedsec-servicios` (TuneD, CUPS), `fedsec-registro` (journald, auditd), `fedsec-tiempo`, `fedsec-privilegios` (sudo, polkit), `fedsec-cuentas`, `fedsec-ssh`, `fedsec-cripto`, `fedsec-selinux`, `fedsec-arranque`, `fedsec-cron`, `fedsec-modulos`, `fedsec-root` (también run0), `fedsec-propio`. Los cambios del cortafuegos en caliente: `ausearch -i -m NETFILTER_CFG`. Pone la cola del kernel en 8192 eventos (`-b`) y comenta el `-a task,never` que Fedora deja en `/etc/audit/rules.d/audit.rules`: con él no se anota ninguna regla, tampoco las vigilancias `-w`. Después de `augenrules --load` hay que reiniciar | `auditd` |
+| `audit-rules`              | `/etc/audit/rules.d/50-fedsec.rules` (0640), sin las rutas que no existen. Lleva `-c` (seguir cargando si una regla falla) y las reglas no CIS `fedsec-io-uring` (`io_uring_setup`) y `fedsec-af-alg` (`socket` con `a0=38`), en 64 y 32 bits. Claves para `ausearch -i -k`: `fedsec-docker`, `fedsec-podman` (`/etc/containers`, podman como root), `fedsec-firewall` (firewalld, nftables, `firewall-cmd`), `fedsec-red` (NetworkManager, resolved, hosts, WireGuard, Avahi), `fedsec-paquetes` (repos, claves, ostree, Flatpak), `fedsec-sesion` (Plasma Login, SDDM, GDM), `fedsec-servicios` (TuneD, CUPS), `fedsec-registro` (journald, auditd), `fedsec-tiempo`, `fedsec-privilegios` (sudo, polkit), `fedsec-cuentas`, `fedsec-ssh`, `fedsec-cripto`, `fedsec-selinux`, `fedsec-arranque`, `fedsec-cron`, `fedsec-modulos`, `fedsec-root` (también run0), `fedsec-propio`. Los cambios del cortafuegos en caliente: `ausearch -i -m NETFILTER_CFG`. Pone la cola del kernel en 8192 eventos (`-b`) y comenta el `-a task,never` que Fedora deja en `/etc/audit/rules.d/audit.rules`: con él no se anota ninguna regla, tampoco las vigilancias `-w`. Después de `augenrules --load` hay que reiniciar | `auditd` |
 | `fedsec-audit.service`     | `/etc/systemd/system/fedsec-audit.service`       | `cron`    |
 | `fedsec-audit.timer`       | `/etc/systemd/system/fedsec-audit.timer`         | `cron`    |
 | `fedsec-cron`              | `/etc/cron.weekly/fedsec` (0755), alternativa con cronie | `cron` |
-| `firefox-policies.json`    | `/etc/firefox/policies/policies.json`: TLS, HTTPS obligatorio, sin DoH propio, extensiones solo de addons.mozilla.org, sin telemetría, IA bloqueada (no pisa uno existente, salvo el que instaló una versión anterior); también en la extensión `org.mozilla.firefox.systemconfig` del Firefox de Flatpak | `mozilla` |
+| `firefox-policies.json`    | `/etc/firefox/policies/policies.json`: TLS, HTTPS obligatorio, sin DoH propio, extensiones solo de addons.mozilla.org, sin telemetría, IA bloqueada, permisos web (cámara, micrófono, ubicación, notificaciones, VR) bloqueados por defecto, tracking protection estricta y prefs de red/fingerprinting; (no pisa uno existente, salvo el que instaló una versión anterior); también en la extensión `org.mozilla.firefox.systemconfig` del Firefox de Flatpak | `mozilla` |
 | `mozilla-policies.json`    | `/etc/thunderbird/policies/policies.json`: TLS 1.2 como mínimo, DNS del sistema (sin DoH), sin telemetría, extensiones solo de addons.thunderbird.net (no pisa uno existente, salvo el de la versión anterior, `mozilla-policies-v1.json`). Thunderbird se detecta por su binario; el de Flatpak no lee políticas de fuera (no tiene extensión `systemconfig`): se avisa y no se escribe nada | `mozilla` |
-| `chromium-policies.json`   | HTTPS obligatorio, `DnsOverHttpsMode: off`, sin extensiones de fuera de la tienda, sin telemetría, sin IA, en `/etc/chromium/policies/managed/`, `/etc/opt/chrome/policies/managed/` y `/etc/brave/policies/managed/` (`fedsec.json`), solo de los navegadores instalados; Chromium de Flatpak, en su extensión `org.chromium.Chromium.Extension.fedsec` | `chromium` |
+| `chromium-policies.json`   | HTTPS obligatorio, `DnsOverHttpsMode: off`, sin extensiones de fuera de la tienda, sin telemetría, sin IA, cookies de terceros bloqueadas, permisos web bloqueados por defecto y sin captura de cámara/micrófono/pantalla por defecto, en `/etc/chromium/policies/managed/`, `/etc/opt/chrome/policies/managed/` y `/etc/brave/policies/managed/` (`fedsec.json`), solo de los navegadores instalados; Chromium de Flatpak, en su extensión `org.chromium.Chromium.Extension.fedsec`. Claves más agresivas del origen (bloqueo total de extensiones, WebRTC, DevTools, buscador) quedan documentadas en `docs/NAVEGADORES-OPCIONES.md` | `chromium` |
 | `brave-policies.json`      | Solo Brave (`/etc/brave/policies/managed/fedsec-brave.json`, también el de Flatpak): sin Tor ni VPN de Brave, sin P3A, sin Web Discovery, sin Leo ni IA local, sin Web3 y sin News/Talk | `chromium` |
 | `postfix-local.cf`         | `/etc/postfix/main.cf`: **solo** cambia esos parámetros (lo anterior queda comentado) | `postfix` (solo si se nombra) |
 | `nm-privacy.conf`          | `/etc/NetworkManager/conf.d/50-fedsec-privacy.conf`: MAC Wi-Fi distinta en cada red, IPv6 sin la MAC y con direcciones temporales | `networkmanager` (solo si se nombra) |
-| `journald-fedsec.conf`     | `/etc/systemd/journald.conf.d/50-fedsec.conf`: registro persistente y comprimido, 1G como mucho en disco (ficheros de 128M), 64M en `/run` y un año de retención | `journald` |
-| `coredump-fedsec.conf`     | `/etc/systemd/coredump.conf.d/50-fedsec.conf`: `Storage=none`, systemd-coredump registra el fallo en el journal pero no guarda el volcado (memoria del proceso: contraseñas, claves de sesión) | `coredump` |
+| `journald-fedsec.conf`     | `/etc/systemd/journald.conf.d/50-fedsec.conf`: registro persistente y comprimido, 1G como mucho en disco (ficheros de 128M), 64M en `/run` y 3 meses de retención (`MaxRetentionSec=3month`) | `journald` |
+| `coredump-fedsec.conf`     | `/etc/systemd/coredump.conf.d/50-fedsec.conf`: `Storage=none` y `ProcessSizeMax=0`; systemd-coredump registra el fallo en el journal pero no guarda el volcado (memoria del proceso: contraseñas, claves de sesión) | `coredump` |
+| `limits-coredump.conf`     | `/etc/security/limits.d/50-fedsec-coredump.conf`: `* hard core 0` para los procesos de usuario. Lo instala el mismo componente `coredump` | `coredump` |
+| `91-privacy-sysctl.conf`   | `/etc/sysctl.d/91-privacy-sysctl.conf` (opt-in): endurecimiento extra portado de silverblue-privacy-hardening: `io_uring_disabled=2`, `sysrq=0`, `warn_limit`/`oops_limit=100`, `mmap_rnd_bits=32`/`mmap_rnd_compat_bits=16`, `kexec_load_disabled=1`, `bpf_jit_harden=2`, `ptrace_scope=2`. Se lee después de `90-local-sysctl.conf` | `sysctl-privacy` (solo si se nombra) |
+| `pwquality-fedsec.conf`    | `/etc/security/pwquality.conf.d/90-fedsec.conf` (opt-in): `minlen = 15`, `minclass = 4`, `dictcheck = 1`. `pam-hardening` edita además `faillock.conf` (`deny=5`, `unlock_time=900`) y `pwhistory.conf` (`remember=24`); no toca `/etc/pam.d` | `pam-hardening` (solo si se nombra) |
+| `cron-allow` / `at-allow`  | `/etc/cron.allow` y `/etc/at.allow` (0600, root): solo los usuarios listados pueden usar `crontab` / `at` (por defecto solo root) | `cron-allow` (solo si se nombra) |
+| `audit-finalize.rules`     | `/etc/audit/rules.d/99-finalize.rules` (opt-in): `-e 2`, reglas de audit bloqueadas hasta reiniciar (para cambiarlas: `fedsec restore audit-immutable`, `augenrules --load` y reiniciar) | `audit-immutable` (solo si se nombra) |
 | `firewalld-fedsec.xml`     | `/etc/firewalld/zones/fedsec.xml` (no pisa una que ya hayas cambiado): zona en `DROP`, solo `dhcpv6-client` y el ICMPv6 sin el que IPv6 no funciona (vecinos, anuncios del router, MLD, *packet too big*), sin forward ni masquerade. Además: `lo` en `trusted` (`/etc/firewalld/zones/trusted.xml`), `DefaultZone=fedsec` y, sin Docker, `StrictForwardPorts=yes` en `firewalld.conf`. Con `--apply` y firewalld en marcha: recarga, pasa los perfiles de NetworkManager con zona propia a la de por defecto e imprime la orden que lo deshace. Por SSH no se aplica sin `--force` si la zona no deja entrar a `ssh` | `firewall` (solo si se nombra) |
 
-`install` sin componentes instala todos menos `dns`, `networkmanager`, `postfix`,
-`nfs`, `avahi`, `firewall`, `podman-prune`, `cmdline` y `crypto`, que solo se
-aplican si los nombras.
+`install` sin componentes instala todos menos los de `INSTALL_OPTIONAL`: `dns`,
+`networkmanager`, `postfix`, `nfs`, `avahi`, `firewall`, `podman-prune`,
+`cmdline`, `crypto`, `sysctl-privacy`, `pam-hardening`, `pwage`, `su-restrict`,
+`cron-allow`, `ssh-off` y `audit-immutable`, que solo se aplican si los nombras.
+
+Componentes opcionales portados de silverblue-privacy-hardening (ninguno se
+activa por defecto; el usuario decide):
+
+- `sysctl-privacy`: instala `configs/91-privacy-sysctl.conf` y aplica en
+  caliente (`ptrace_scope=2`: `gdb`/`strace` con `sudo` siguen funcionando).
+- `pam-hardening`: `pwquality.conf.d/90-fedsec.conf` + edita con `editconf`
+  `faillock.conf` (`deny=5`, `unlock_time=900`) y `pwhistory.conf`
+  (`remember=24`). Si el perfil de `authselect` no carga los módulos, el
+  propio `install`/el audit lo indican con el comando `authselect enable-feature`.
+- `pwage`: edita `login.defs` (`PASS_MAX_DAYS=365`, `PASS_MIN_DAYS=1`,
+  `PASS_WARN_AGE=14`) con `editconf`; para cuentas existentes imprime las
+  órdenes `chage -M 365 -m 1 -W 14 USUARIO` (no toca `/etc/shadow`).
+- `su-restrict`: añade `auth required pam_wheel.so use_uid` en `/etc/pam.d/su`
+  antes de `system-auth` (lo anterior queda como estaba).
+- `cron-allow`: deja `/etc/cron.allow` y `/etc/at.allow` solo con root.
+- `ssh-off`: enmascara `sshd.service`, `sshd.socket`, `sshd-unix-local.socket` y
+  `sshd-vsock.socket` (enlaces a `/dev/null`; revertir con `fedsec restore
+  ssh-off && systemctl daemon-reload`). No toca kargs.
+- `audit-immutable`: instala `99-finalize.rules` con `-e 2`.
 `cmdline` y `crypto` no escriben ficheros, así que ni la copia de seguridad ni
 `restore` los deshacen: `cmdline` imprime la orden que lo revierte y `crypto`
 solo cambia la política que nombres

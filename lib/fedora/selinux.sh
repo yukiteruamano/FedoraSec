@@ -290,7 +290,8 @@ selinux_audit_denials() {
 # lo que instala fedsec. Es el fallo silencioso clasico: permisos bien, contexto
 # mal, y el servicio no arranca sin decir por que.
 selinux_audit_labels() {
-  local out total
+  local out raw total path rc=0
+  local -a roots=()
   [[ "$(selinux_mode)" != disabled ]] || return 0
   if ! command -v restorecon >/dev/null 2>&1; then
     report_skip "sin restorecon (paquete policycoreutils): no se comprueba la deriva de etiquetas"
@@ -300,15 +301,30 @@ selinux_audit_labels() {
     report_skip "sin root restorecon no puede leer todo /etc: deriva de etiquetas"
     return 0
   fi
-  out=$(restorecon -Rnv "${SELINUX_LABEL_ROOTS[@]}" 2>/dev/null | selinux_drift_paths)
+  # Solo las rutas que existen: restorecon sale con error si le pasas una que
+  # no esta (/var/lib/fedsec no aparece hasta la primera copia o "audit --save")
+  # y con pipefail eso abortaba la auditoria entera.
+  for path in "${SELINUX_LABEL_ROOTS[@]}"; do
+    if [[ -e "$path" ]]; then roots+=("$path"); fi
+  done
+  if ((${#roots[@]} == 0)); then
+    report_skip "no existe ninguna de las rutas a revisar (${SELINUX_LABEL_ROOTS[*]}): deriva de etiquetas"
+    return 0
+  fi
+  raw=$(restorecon -Rnv "${roots[@]}" 2>/dev/null) || rc=$?
+  if ((rc != 0)) && [[ -z "$raw" ]]; then
+    report_skip "restorecon no pudo revisar ${roots[*]} (codigo $rc): deriva de etiquetas"
+    return 0
+  fi
+  out=$(selinux_drift_paths <<<"$raw")
   if [[ -z "$out" ]]; then
-    report_pass "etiquetas de SELinux sin deriva en ${SELINUX_LABEL_ROOTS[*]}"
+    report_pass "etiquetas de SELinux sin deriva en ${roots[*]}"
     return 0
   fi
   total=$(grep -c . <<<"$out") || total=0
   report_warn "$total ficheros con la etiqueta de SELinux equivocada (systemd, sshd o cron no los usan aunque los permisos esten bien):"
   indent_lines <<<"$(head -n 15 <<<"$out")"
-  report_detail "arreglalo con: restorecon -Rv ${SELINUX_LABEL_ROOTS[*]}"
+  report_detail "arreglalo con: restorecon -Rv ${roots[*]}"
 }
 
 # usage: selinux_audit_install_tree -> fedsec se instala fuera de /etc

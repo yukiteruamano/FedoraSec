@@ -258,6 +258,50 @@ Es el compromiso conocido y está documentado en el propio drop-in.
 
 Reversión: `sudo /opt/fedsec/bin/fedsec restore dns`.
 
+## 7b. Medidas portadas de silverblue-privacy-hardening (15 min, opcional)
+
+Solo si has aplicado alguno de los cambios nuevos (los componentes
+`sysctl-privacy`, `pam-hardening`, `pwage`, `su-restrict`, `cron-allow`,
+`ssh-off`, `audit-immutable` son opt-in; `journald`, `coredump`, `modprobe`,
+`auditd` y las políticas de navegadores ya vienen en los componentes de serie).
+
+```bash
+sudo /opt/fedsec/bin/fedsec diff coredump journald modprobe auditd chromium mozilla
+sudo /opt/fedsec/bin/fedsec diff sysctl-privacy pam-hardening pwage su-restrict cron-allow ssh-off audit-immutable
+sudo /opt/fedsec/bin/fedsec audit --only sysctl logging privesc services system ssh
+```
+
+Revisa en el diff que solo cambian los ficheros esperados. Aplica uno a uno y
+comprueba:
+
+- `journald`: `MaxRetentionSec=3month` en el drop-in; tras
+  `systemctl restart systemd-journald`, `journalctl --disk-usage`.
+- `coredump`: el drop-in tiene `Storage=none` y `ProcessSizeMax=0`, y existe
+  `/etc/security/limits.d/50-fedsec-coredump.conf`.
+- `modprobe`: `modprobe dccp` no carga (o el aviso de que no existe el módulo);
+  las memorias USB siguen funcionando (no se bloquea `usb-storage`).
+- `auditd`/`audit-rules`: `sudo augenrules --check` sin errores y
+  `sudo auditctl -l | grep -E 'io_uring|a0=38'` con las reglas nuevas.
+- `sysctl-privacy`: `sysctl kernel.yama.ptrace_scope` debe dar 2 y
+  `sysctl kernel.io_uring_disabled` dar 2; `gdb`/`strace` funcionan con `sudo`.
+- `pam-hardening`/`pwage`/`su-restrict`: `sudo fedsec audit --only privesc system`
+  deja los valores en PASS/INFO; prueba `sudo -v`, `su -` desde otra cuenta
+  (debe pedir grupo `wheel`) y `sudo chage -l $USER` (sin aplicar hasta que
+  decidas ejecutar los `chage`).
+- `cron-allow`: `/etc/cron.allow` y `/etc/at.allow` son 0600 y solo listan
+  `root` (si tu usuario necesita `crontab`, añádelo en una línea).
+- `ssh-off`: `systemctl is-enabled sshd` sale `masked`; si necesitas SSH,
+  revierte con `sudo /opt/fedsec/bin/fedsec restore ssh-off && sudo systemctl daemon-reload`.
+- `audit-immutable`: tras reiniciar, `auditctl -s | grep enabled` muestra `2`
+  (bloqueado hasta el próximo reinicio); para cambiarlo: `restore audit-immutable`.
+- navegadores: `chrome://policy`, `brave://policy` y `about:policies` muestran
+  las claves nuevas; `docs/NAVEGADORES-OPCIONES.md` lista las que quedan
+  fuera a propósito.
+
+Aprobado si todas las comprobaciones dan lo esperado y `fedsec audit` no gana
+FAIL nuevos. Reversión: `sudo /opt/fedsec/bin/fedsec restore <componente>` (o
+`rollback <id>` de la copia de ese `install`).
+
 ## 8. Auditoría programada (10 min)
 
 ```bash

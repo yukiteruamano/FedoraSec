@@ -83,6 +83,43 @@ logging_journald_get() {
   printf '%s\n' "$value"
 }
 
+# usage: logging_retention_seconds VALOR -> segundos aproximados de un lapso
+# de systemd ("3month", "1year", "90d"...); vacio si no se entiende
+logging_retention_seconds() {
+  local value num unit
+  value=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  [[ "$value" =~ ^([0-9]+)[[:space:]]*([a-z]*)$ ]] || return 0
+  num=${BASH_REMATCH[1]} unit=${BASH_REMATCH[2]}
+  case "$unit" in
+    '' | s | sec | secs | second | seconds) printf '%s\n' "$num" ;;
+    m | min | mins | minute | minutes) printf '%s\n' $((num * 60)) ;;
+    h | hr | hour | hours) printf '%s\n' $((num * 3600)) ;;
+    d | day | days) printf '%s\n' $((num * 86400)) ;;
+    w | week | weeks) printf '%s\n' $((num * 604800)) ;;
+    month | months) printf '%s\n' $((num * 2629800)) ;;
+    y | year | years) printf '%s\n' $((num * 31557600)) ;;
+    *) return 0 ;;
+  esac
+}
+
+# usage: logging_audit_retention -> journald no guarda por fecha mas de 3 meses
+logging_audit_retention() {
+  local value secs limit=$((3 * 2629800))
+  value=$(logging_journald_get MaxRetentionSec)
+  if [[ -z "$value" ]]; then
+    report_info "journald sin MaxRetentionSec: por fecha no borra nada (manda el tope de tamano). fedsec install --apply journald lo deja en 3 meses"
+    return 0
+  fi
+  secs=$(logging_retention_seconds "$value")
+  if [[ -z "$secs" ]]; then
+    report_info "journald con MaxRetentionSec=$value (no se interpreta; fedsec usa 3month)"
+  elif ((secs <= limit)); then
+    report_pass "journald guarda como mucho $value por fecha (MaxRetentionSec, 3 meses o menos)"
+  else
+    report_warn "journald guarda por fecha hasta $value (MaxRetentionSec): mas de los 3 meses de fedsec. Baja a MaxRetentionSec=3month en $LOGGING_JOURNALD_DROPIN"
+  fi
+}
+
 # usage: logging_audit_journald -> donde y cuanto guarda systemd-journald:
 # Storage=auto solo escribe en /var/log/journal si ese directorio ya existe
 logging_audit_journald() {
@@ -111,6 +148,7 @@ logging_audit_journald() {
   else
     report_info "journald sin SystemMaxUse: vale el tope de serie de systemd (10% del sistema de ficheros, maximo 4G, en /var, que comparte con contenedores y despliegues). fedsec install --apply journald lo deja en 1G"
   fi
+  logging_audit_retention
   if [[ "$(logging_journald_get Compress)" == no ]]; then
     report_info "journald guarda sin comprimir (Compress=no): ocupa varias veces mas. Quita esa linea (lo de serie es yes)"
   fi
@@ -207,12 +245,28 @@ logging_coredump_get() {
 # los volcados van a /var/lib/systemd/coredump, solo legibles por root, y los
 # de cualquier proceso, servicios incluidos: limits.conf no los corta
 logging_audit_coredump() {
-  local storage
+  local storage psm file limits_ok=0
   storage=$(logging_coredump_get Storage)
+  psm=$(logging_coredump_get ProcessSizeMax)
   if [[ "${storage,,}" == none ]]; then
     report_pass "systemd-coredump no guarda volcados de memoria (Storage=none): solo deja la traza en el journal"
+    if [[ "$psm" == 0 ]]; then
+      report_pass "systemd-coredump no prepara volcado (ProcessSizeMax=0)"
+    else
+      report_info "coredump con ProcessSizeMax=${psm:-<sin fijar>}: con Storage=none ya no se guarda; fedsec install --apply coredump lo deja en 0"
+    fi
   else
     report_info "systemd-coredump guarda los volcados en /var/lib/systemd/coredump (Storage=${storage:-external}; root y el dueno del proceso los leen): la memoria de un proceso que falle, con sus secretos, queda en disco unos dias. Si no depuras con cores: fedsec install --apply coredump (Storage=none; el fallo y su traza siguen en el journal)"
+    if [[ "$psm" == 0 ]]; then report_pass "systemd-coredump con ProcessSizeMax=0"; fi
+  fi
+  for file in "$(sysroot_path /etc/security/limits.d)"/*.conf "$(sysroot_path /etc/security/limits.conf)"; do
+    [[ -r "$file" ]] || continue
+    if grep -qE '^[[:space:]]*\*[[:space:]]+hard[[:space:]]+core[[:space:]]+0([[:space:]]|$)' "$file"; then limits_ok=1; fi
+  done
+  if ((limits_ok)); then
+    report_pass "limite duro de core 0 para los procesos de usuario (limits.d)"
+  else
+    report_info "sin limite 'hard core 0' en /etc/security/limits.d: fedsec install --apply coredump instala 50-fedsec-coredump.conf"
   fi
 }
 
@@ -417,6 +471,34 @@ logging_audit_task_never() {
 # deja rastro de quien usa el socket de Docker, cambia cuentas o carga modulos.
 # Las reglas viven en /etc/audit/rules.d y se cargan con augenrules, que es
 # quien reescribe /etc/audit/audit.rules a partir de ellas.
+# usage: logging_audit_auditd_conf -> rotacion y tamano de los registros de
+# auditd en /etc/audit/auditd.conf (ROTATE y 40 x 32 MiB: como RHEL)
+logging_audit_auditd_conf() {
+  local conf action size logs space
+  conf=$(sysroot_path /etc/audit/auditd.conf)
+  if [[ ! -r "$conf" ]]; then
+    report_skip "no se puede leer /etc/audit/auditd.conf (sin root o no existe)"
+    return 0
+  fi
+  action=$(conf_value_get "$conf" max_log_file_action)
+  size=$(conf_value_get "$conf" max_log_file)
+  logs=$(conf_value_get "$conf" num_logs)
+  space=$(conf_value_get "$conf" space_left_action)
+  case "${action^^}" in
+    ROTATE | '') report_pass "auditd rota los registros (max_log_file_action=${action:-ROTATE})" ;;
+    *) report_warn "auditd con max_log_file_action=$action: conviene ROTATE (con HALT o KEEP_LOGS un disco lleno para el equipo o llena /var)" ;;
+  esac
+  if [[ "$size" == 32 && "$logs" == 40 ]]; then
+    report_pass "auditd con 40 ficheros de 32 MiB (1280 MiB como maximo)"
+  else
+    report_warn "auditd con max_log_file=${size:-<por defecto>} y num_logs=${logs:-<por defecto>} (fedsec recomienda 32 y 40: 1280 MiB, como RHEL): ajustalo en /etc/audit/auditd.conf"
+  fi
+  case "${space,,}" in
+    syslog | suspend) report_pass "auditd con space_left_action=$space" ;;
+    *) report_warn "auditd con space_left_action=${space:-<por defecto>}: con el disco lleno conviene SYSLOG o SUSPEND" ;;
+  esac
+}
+
 logging_audit_auditd() {
   local rules loaded listed
   if ! logging_auditd_installed; then
@@ -428,6 +510,7 @@ logging_audit_auditd() {
   else
     report_warn "auditd instalado pero no arranca con el sistema (auditd.service): systemctl enable --now auditd"
   fi
+  logging_audit_auditd_conf
   rules=$(sysroot_path "$LOGGING_AUDIT_RULES")
   if [[ ! -e "$rules" ]]; then
     report_warn "auditd sin las reglas de fedsec (Docker, podman, firewall, sudo, cuentas, ssh, modulos): fedsec install --apply auditd"

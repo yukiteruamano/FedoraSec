@@ -241,6 +241,19 @@ privesc_sudoers_precheck() {
     die "visudo rechaza el /etc/sudoers que resultaria ($(tr '\n' ' ' <<<"$out")): no se instala nada"
 }
 
+# usage: privesc_pwquality_get CLAVE -> valor efectivo en pwquality.conf y sus
+# drop-ins pwquality.conf.d/*.conf (gana el ultimo que la fija)
+privesc_pwquality_get() {
+  local value file v
+  value=$(conf_value_get "$(sysroot_path /etc/security/pwquality.conf)" "$1")
+  for file in "$(sysroot_path /etc/security/pwquality.conf.d)"/*.conf; do
+    [[ -r "$file" ]] || continue
+    v=$(conf_value_get "$file" "$1")
+    [[ -z "$v" ]] || value=$v
+  done
+  printf '%s\n' "$value"
+}
+
 # usage: privesc_audit_su -> su solo para el grupo wheel. En Fedora la unica
 # puerta es /etc/pam.d/su (no hay una clave en login.defs que lo limite)
 privesc_audit_su() {
@@ -549,6 +562,7 @@ privesc_pam_files() {
 # En Fedora PAM lo genera authselect: los consejos van por ahi (editar
 # system-auth a mano se pierde en el siguiente "authselect apply-changes").
 privesc_audit_login() {
+  local file v sec
   local -a files=()
   [[ -d "$(sysroot_path /etc/pam.d)" ]] || return 0
   mapfile -t files < <(privesc_pam_files)
@@ -563,6 +577,70 @@ privesc_audit_login() {
   else
     report_info "no se exige calidad a las contrasenas nuevas: el perfil de authselect no carga pam_pwquality (authselect current; minlen en /etc/security/pwquality.conf)"
   fi
+  sec=$(sysroot_path /etc/security)
+  v=$(conf_value_get "$sec/faillock.conf" deny)
+  if [[ "$v" =~ ^[0-9]+$ ]]; then
+    if ((v <= 5)); then report_pass "faillock deny=$v (como maximo 5 intentos)"; else report_warn "faillock deny=$v: demasiados intentos antes de bloquear (recomendado <= 5 en /etc/security/faillock.conf)"; fi
+  elif [[ -r "$sec/faillock.conf" ]]; then
+    report_info "faillock sin deny activo en /etc/security/faillock.conf: vale el de serie. fedsec install --apply pam-hardening deja deny=5 y unlock_time=900"
+  fi
+  v=$(conf_value_get "$sec/faillock.conf" unlock_time)
+  if [[ "$v" =~ ^[0-9]+$ ]]; then
+    if ((v >= 900)); then report_pass "faillock unlock_time=$v (15 min o mas)"; else report_warn "faillock unlock_time=$v (recomendado >= 900: 15 min)"; fi
+  fi
+  v=$(privesc_pwquality_get minlen)
+  if [[ "$v" =~ ^[0-9]+$ ]]; then
+    if ((v >= 15)); then report_pass "pwquality minlen=$v"; else report_warn "pwquality minlen=$v (recomendado >= 15: fedsec install --apply pam-hardening)"; fi
+  else
+    report_info "pwquality sin minlen activo: vale el de serie (8); fedsec install --apply pam-hardening deja 15"
+  fi
+  v=$(privesc_pwquality_get minclass)
+  if [[ "$v" =~ ^[0-9]+$ ]]; then
+    if ((v >= 4)); then report_pass "pwquality minclass=$v (4 clases)"; else report_warn "pwquality minclass=$v (recomendado 4 clases)"; fi
+  fi
+  v=$(privesc_pwquality_get dictcheck)
+  if [[ "$v" == 0 ]]; then report_warn "pwquality dictcheck=0: no comprueba el diccionario (fedsec install --apply pam-hardening lo activa)"; fi
+  v=$(conf_value_get "$sec/pwhistory.conf" remember)
+  if [[ "$v" =~ ^[0-9]+$ ]]; then
+    if ((v >= 24)); then report_pass "pwhistory remember=$v"; else report_warn "pwhistory remember=$v (recomendado >= 24: fedsec install --apply pam-hardening)"; fi
+  fi
+  for file in "$sec/faillock.conf" "$sec/pwhistory.conf"; do
+    [[ -e "$file" ]] || report_info "no existe ${file#"$FEDSEC_SYSROOT"}: los valores de PAM no se pueden comprobar"
+  done
+}
+
+# usage: privesc_audit_cron -> quien puede usar crontab/at y permisos de los
+# directorios de cron
+privesc_audit_cron() {
+  local file path dir dp mode any=0
+  for dir in /etc/cron.d /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /var/spool/cron; do
+    [[ -d "$(sysroot_path "$dir")" ]] && any=1
+  done
+  for file in /etc/cron.allow /etc/at.allow; do
+    [[ -e "$(sysroot_path "$file")" ]] && any=1
+  done
+  ((any)) || return 0
+  for file in /etc/cron.allow /etc/at.allow; do
+    path=$(sysroot_path "$file")
+    if [[ -e "$path" ]]; then
+      mode=$(stat -L -c '%a' "$path" 2>/dev/null || true)
+      if [[ -n "$mode" ]] && ((8#$mode & 8#077)); then
+        report_warn "$file modo $mode: solo root debe leerlo (chmod 600 $file)"
+      else
+        report_pass "$file instalado: solo los usuarios listados pueden usar cron o at"
+      fi
+    else
+      report_info "sin $file: no se restringe quien puede usar cron/at (fedsec install --apply cron-allow lo deja solo en root)"
+    fi
+  done
+  for dir in /etc/cron.d /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /var/spool/cron; do
+    dp=$(sysroot_path "$dir")
+    [[ -d "$dp" ]] || continue
+    mode=$(stat -L -c '%a' "$dp" 2>/dev/null || true)
+    if [[ -n "$mode" ]] && ((8#$mode & 8#022)); then
+      report_warn "$dir modo $mode: otro usuario puede escribir en tareas que ejecuta root (chmod go-w $dir)"
+    fi
+  done
 }
 
 privesc_audit() {
@@ -570,8 +648,106 @@ privesc_audit() {
   privesc_audit_sudo
   privesc_audit_su
   privesc_audit_login
+  privesc_audit_cron
   privesc_audit_root_path
   privesc_audit_shadow
   privesc_audit_homes
   privesc_audit_root_runs
+}
+
+# --- Componentes opcionales: pam-hardening, pwage, su-restrict --------------
+
+# usage: privesc_faillock_edit_main DESTINO [CONFIGS] -> faillock.conf con
+# deny=5 y unlock_time=900 (lo anterior queda comentado)
+privesc_faillock_edit_main() {
+  printf 'deny\t5\nunlock_time\t900\n' | conf_edit_settings "$1" '=' 'pam-hardening' spaced
+}
+
+# usage: privesc_pwhistory_edit_main DESTINO [CONFIGS] -> pwhistory.conf con
+# remember=24
+privesc_pwhistory_edit_main() {
+  printf 'remember\t24\n' | conf_edit_settings "$1" '=' 'pam-hardening' spaced
+}
+
+# usage: privesc_login_defs_edit_main DESTINO [CONFIGS] -> login.defs con
+# PASS_MAX_DAYS=365, PASS_MIN_DAYS=1 y PASS_WARN_AGE=14
+privesc_login_defs_edit_main() {
+  awk '
+    BEGIN {
+      n = 3
+      keys[1] = "PASS_MAX_DAYS"; want["PASS_MAX_DAYS"] = 365
+      keys[2] = "PASS_MIN_DAYS"; want["PASS_MIN_DAYS"] = 1
+      keys[3] = "PASS_WARN_AGE"; want["PASS_WARN_AGE"] = 14
+    }
+    {
+      line = $0
+      t = line; sub(/^[[:space:]]+/, "", t)
+      if (t != "" && t !~ /^#/) {
+        k = t; sub(/[[:space:]].*/, "", k)
+        if (k in want) {
+          v = t; sub(/^[^[:space:]]+[[:space:]]+/, "", v)
+          if (v == want[k]) { seen[k] = 1; print; next }
+          print "# [fedsec] pwage, antes:"
+          print "#" line
+          print k "\t" want[k]
+          seen[k] = 1
+          next
+        }
+      }
+      print
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (!(keys[i] in seen)) print "# [fedsec] pwage\n" keys[i] "\t" want[keys[i]]
+      }
+    }' "$1"
+}
+
+# usage: privesc_pam_su_edit_main DESTINO [CONFIGS] -> /etc/pam.d/su con
+# "auth required pam_wheel.so use_uid" antes del system-auth (lo anterior queda
+# como estaba)
+privesc_pam_su_edit_main() {
+  awk '
+    /^[[:space:]]*auth[[:space:]]+(required|requisite)[[:space:]]+pam_wheel[.]so/ { done = 1 }
+    { lines[NR] = $0 }
+    END {
+      if (!done) {
+        for (i = 1; i <= NR; i++) {
+          if (!inserted && lines[i] ~ /^[[:space:]]*auth[[:space:]]+.*(include|substack|@include)[[:space:]]+system-auth/) {
+            print "# [fedsec] su-restrict: su solo para el grupo wheel"
+            print "auth\t\trequired\tpam_wheel.so use_uid"
+            inserted = 1
+          }
+          print lines[i]
+        }
+        if (!inserted) {
+          print "# [fedsec] su-restrict: su solo para el grupo wheel"
+          print "auth\t\trequired\tpam_wheel.so use_uid"
+        }
+      } else {
+        for (i = 1; i <= NR; i++) print lines[i]
+      }
+    }' "$1"
+}
+
+# usage: privesc_pam_su_precheck RUTA_SU -> el /etc/pam.d/su que quedaria
+# contiene pam_wheel (required o requisite)
+privesc_pam_su_precheck() {
+  local file=$1 out
+  [[ -r "$file" ]] || return 0
+  out=$(privesc_pam_su_edit_main "$file")
+  grep -qE '^[[:space:]]*auth[[:space:]]+(required|requisite)[[:space:]]+pam_wheel\.so' <<<"$out" ||
+    die "no se pudo preparar /etc/pam.d/su con pam_wheel: no se instala nada"
+}
+
+# usage: privesc_login_defs_precheck RUTA -> login.defs que quedaria con los
+# valores de pwage
+privesc_login_defs_precheck() {
+  local file=$1 out
+  [[ -r "$file" ]] || return 0
+  out=$(privesc_login_defs_edit_main "$file")
+  grep -qE '^PASS_MAX_DAYS[[:space:]]+365$' <<<"$out" &&
+    grep -qE '^PASS_MIN_DAYS[[:space:]]+1$' <<<"$out" &&
+    grep -qE '^PASS_WARN_AGE[[:space:]]+14$' <<<"$out" ||
+    die "no se pudo preparar /etc/login.defs con PASS_MAX_DAYS/PASS_MIN_DAYS/PASS_WARN_AGE: no se instala nada"
 }
